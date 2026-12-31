@@ -12,13 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeAssets: [],
         manifest: {
           id: '/',
           name: 'Iguta Path',
@@ -113,6 +107,19 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'safe-dev-sw-register',
+        apply: 'serve',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html: string) {
+            return html.replace(
+              /<script id="vite-plugin-pwa:register-dev-sw"[\s\S]*?<\/script>/,
+              `<script id="vite-plugin-pwa:register-dev-sw" type="module">if ('serviceWorker' in navigator) { window.addEventListener('load', () => { navigator.serviceWorker.register('/dev-sw.js?dev-sw', { scope: '/', type: 'classic' }).catch(() => {}); }); }</script>`,
+            );
+          },
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

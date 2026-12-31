@@ -5,8 +5,41 @@ export interface PlayResult {
   message?: string;
 }
 
+const TTS_CACHE_NAME = 'iguta-tts-audio-v1';
 const clientAudioCache = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
+
+function buildPersistentCacheKey(cacheKey: string): string {
+  return `/__offline_tts__/${encodeURIComponent(cacheKey)}`;
+}
+
+async function readPersistentAudio(cacheKey: string): Promise<string | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  try {
+    const cache = await window.caches.open(TTS_CACHE_NAME);
+    const match = await cache.match(buildPersistentCacheKey(cacheKey));
+    if (!match) return null;
+    const text = await match.text();
+    return text.startsWith('data:audio/') ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistentAudio(cacheKey: string, dataUrl: string): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const cache = await window.caches.open(TTS_CACHE_NAME);
+    await cache.put(
+      buildPersistentCacheKey(cacheKey),
+      new Response(dataUrl, {
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      }),
+    );
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
 
 function stopCurrentPlayback() {
   if (activeAudio) {
@@ -71,9 +104,10 @@ export async function playWordPronunciation(
 
   const spokenText = word.phonetic.replace(/-/g, ' ');
   const cacheKey = `${word.id}::${slow ? 'slow' : 'normal'}`;
-  const cachedUrl = clientAudioCache.get(cacheKey);
+  const cachedUrl = clientAudioCache.get(cacheKey) || (await readPersistentAudio(cacheKey));
 
   if (cachedUrl) {
+    clientAudioCache.set(cacheKey, cachedUrl);
     try {
       await playDataUrl(cachedUrl, slow);
       return { source: 'tts' };
@@ -82,32 +116,37 @@ export async function playWordPronunciation(
     }
   }
 
-  try {
-    const response = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: spokenText,
-        word: word.iguta,
-        slow,
-      }),
-    });
+  // When offline, skip the remote TTS fetch immediately and use device voice
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  if (isOnline) {
+    try {
+      const response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: spokenText,
+          word: word.iguta,
+          slow,
+        }),
+      });
 
-    if (response.ok) {
-      const data = (await response.json()) as {
-        audioBase64?: string;
-        mimeType?: string;
-      };
-      if (data.audioBase64) {
-        const mime = data.mimeType || 'audio/wav';
-        const dataUrl = `data:${mime};base64,${data.audioBase64}`;
-        clientAudioCache.set(cacheKey, dataUrl);
-        await playDataUrl(dataUrl, slow);
-        return { source: 'tts' };
+      if (response.ok) {
+        const data = (await response.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (data.audioBase64) {
+          const mime = data.mimeType || 'audio/wav';
+          const dataUrl = `data:${mime};base64,${data.audioBase64}`;
+          clientAudioCache.set(cacheKey, dataUrl);
+          void writePersistentAudio(cacheKey, dataUrl);
+          await playDataUrl(dataUrl, slow);
+          return { source: 'tts' };
+        }
       }
+    } catch {
+      // Graceful fallback to browser speech synthesis below
     }
-  } catch {
-    // Graceful fallback to browser speech synthesis below
   }
 
   try {
