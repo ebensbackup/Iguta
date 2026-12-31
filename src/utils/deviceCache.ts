@@ -18,7 +18,8 @@ export type DeviceCacheKey =
   | 'local-history'
   | 'cloud-history'
   | 'leaderboard'
-  | 'reminder-prefs';
+  | 'reminder-prefs'
+  | 'merged-audio-bundle';
 
 export interface DeviceCachedSnapshot {
   learner?: LearnerState;

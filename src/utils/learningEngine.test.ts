@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IGUTA_WORDS, LEARNING_UNITS, COMMUNITY_LEARNERS } from '../data/anagutaDatabase';
+import { IGUTA_WORDS, LEARNING_UNITS } from '../data/anagutaDatabase';
 import { IGUTA_SENTENCES } from '../data/igutaSentences';
+import {
+  buildMergedAppAudioBundle,
+  mergeAudioIntoSentences,
+  mergeAudioIntoWords,
+} from '../data/bundledAudioClips';
 import {
   applyFlashcardReview,
   buildDailyQuizQuestions,
@@ -172,11 +177,22 @@ test('XP rewards, levels, flashcards, dictionary filtering, and leaderboard sort
       completedLessons: [],
       masteredWordIds: [],
     },
-    COMMUNITY_LEARNERS,
+    [
+      {
+        uid: 'cloud-user-1',
+        displayName: 'Bulus N.',
+        avatarColor: 'green',
+        xp: 640,
+        weeklyXp: 215,
+        streak: 14,
+      },
+    ],
     'xp',
   );
   assert.equal(ranked[0].uid, 'guest-me');
   assert.equal(ranked[0].rank, 1);
+  assert.equal(ranked[1].uid, 'cloud-user-1');
+  assert.equal(ranked[1].rank, 2);
 });
 
 test('documented Iguta sentences dataset is clean and powers sentence quizzes', () => {
@@ -201,4 +217,42 @@ test('documented Iguta sentences dataset is clean and powers sentence quizzes', 
       assert.ok(q.prompt.includes(q.word.english), `Prompt missing English sentence: ${q.prompt}`);
     }
   }
+});
+
+test('audio clips merge directly into words, sentences, and exported app bundle', () => {
+  const sampleWord = IGUTA_WORDS[0];
+  const sampleSentence = IGUTA_SENTENCES[0];
+  const clipMap = {
+    [sampleWord.id]: {
+      targetId: sampleWord.id,
+      targetType: 'word' as const,
+      mimeType: 'audio/webm',
+      audioDataUrl: 'data:audio/webm;base64,AAAA',
+      durationMs: 950,
+    },
+    [sampleSentence.id]: {
+      targetId: sampleSentence.id,
+      targetType: 'sentence' as const,
+      mimeType: 'audio/mp4',
+      audioDataUrl: 'data:audio/mp4;base64,BBBB',
+      durationMs: 1400,
+    },
+  };
+
+  const mergedWords = mergeAudioIntoWords([sampleWord], clipMap);
+  assert.equal(mergedWords[0].audioDataUrl, 'data:audio/webm;base64,AAAA');
+  assert.equal(mergedWords[0].audioMimeType, 'audio/webm');
+  assert.equal(mergedWords[0].audioDurationMs, 950);
+
+  const mergedSentences = mergeAudioIntoSentences([sampleSentence], clipMap);
+  assert.equal(mergedSentences[0].audioDataUrl, 'data:audio/mp4;base64,BBBB');
+  assert.equal(mergedSentences[0].audioDurationMs, 1400);
+
+  const bundle = buildMergedAppAudioBundle({
+    words: [sampleWord],
+    sentences: [sampleSentence],
+    clips: clipMap,
+  });
+  assert.equal(bundle.words[0].audioDataUrl, 'data:audio/webm;base64,AAAA');
+  assert.equal(bundle.sentences[0].audioDataUrl, 'data:audio/mp4;base64,BBBB');
 });

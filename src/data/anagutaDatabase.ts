@@ -25,6 +25,9 @@ export interface IgutaWord {
   culturalNote?: string;
   source: string;
   numericValue?: number;
+  audioDataUrl?: string;
+  audioMimeType?: string;
+  audioDurationMs?: number;
 }
 
 export interface LearningUnit {
@@ -1797,65 +1800,6 @@ export const ANAGUTA_CLANS = [
   { name: 'Andoho', alt: 'Doho', note: 'Core clan of the Anaguta Chiefdom.' },
   { name: 'Anagohom', alt: 'Nagohom', note: 'Core clan of the Anaguta Chiefdom.' },
   { name: 'Andugom', alt: 'Targwong', note: 'Core clan of the Anaguta Chiefdom.' },
-];
-
-// Deterministic starter community profiles so the leaderboard feels active immediately.
-// Real signed-in learners from Firestore are merged and ranked alongside them.
-export const COMMUNITY_LEARNERS: CommunityLearner[] = [
-  {
-    uid: 'community-1',
-    displayName: 'Bulus N.',
-    clanNote: 'Andirgiza',
-    avatarColor: 'green',
-    xp: 640,
-    weeklyXp: 215,
-    streak: 14,
-  },
-  {
-    uid: 'community-2',
-    displayName: 'Talatu G.',
-    clanNote: 'Anabor',
-    avatarColor: 'red',
-    xp: 520,
-    weeklyXp: 180,
-    streak: 11,
-  },
-  {
-    uid: 'community-3',
-    displayName: 'Danjuma R.',
-    clanNote: 'Andoho',
-    avatarColor: 'forest',
-    xp: 410,
-    weeklyXp: 145,
-    streak: 7,
-  },
-  {
-    uid: 'community-4',
-    displayName: 'Lami A.',
-    clanNote: 'Anagohom',
-    avatarColor: 'crimson',
-    xp: 310,
-    weeklyXp: 110,
-    streak: 5,
-  },
-  {
-    uid: 'community-5',
-    displayName: 'Istifanus K.',
-    clanNote: 'Andugom',
-    avatarColor: 'emerald',
-    xp: 185,
-    weeklyXp: 75,
-    streak: 3,
-  },
-  {
-    uid: 'community-6',
-    displayName: 'Hannatu M.',
-    clanNote: 'Jos North',
-    avatarColor: 'green',
-    xp: 95,
-    weeklyXp: 45,
-    streak: 2,
-  },
 ];
 
 export const DATA_SOURCES = [

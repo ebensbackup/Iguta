@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RotateCw, Check, RefreshCw, Shuffle, Layers } from 'lucide-react';
 import { CATEGORY_LABELS, type IgutaWord, type WordCategory } from '../data/anagutaDatabase';
 import type { ReviewRating } from '../utils/learningEngine';
+import { playSoundEffect } from '../utils/soundEffects';
 import { AudioButton } from './AudioButton';
 
 interface FlashcardsViewProps {
@@ -48,6 +49,7 @@ export function FlashcardsView({
   const pct = deckWords.length > 0 ? Math.round((masteredInDeck / deckWords.length) * 100) : 0;
 
   const handleShuffle = () => {
+    playSoundEffect('tap');
     const ids = deckWords.map((w) => w.id);
     for (let i = ids.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -59,6 +61,7 @@ export function FlashcardsView({
   };
 
   const handleSelectCategory = (cat: WordCategory | 'all') => {
+    playSoundEffect('tap');
     setDeckCategory(cat);
     setDeckOrder([]);
     setCursor(0);
@@ -68,6 +71,7 @@ export function FlashcardsView({
 
   const handleRate = (rating: ReviewRating) => {
     if (!current) return;
+    playSoundEffect(rating === 'again' ? 'tap' : 'correct');
     onRateWord(current.id, rating);
     setReviewedCount((n) => n + 1);
     setFlipped(false);
@@ -166,7 +170,10 @@ export function FlashcardsView({
           <div className="perspective-1200">
             <button
               type="button"
-              onClick={() => setFlipped((f) => !f)}
+              onClick={() => {
+                playSoundEffect('flip');
+                setFlipped((f) => !f);
+              }}
               aria-label={flipped ? 'Show Iguta front side' : 'Reveal English translation'}
               className={`relative w-full min-h-[300px] sm:min-h-[330px] preserve-3d transition-transform duration-500 cursor-pointer block text-center ${
                 flipped ? 'rotate-y-180' : ''

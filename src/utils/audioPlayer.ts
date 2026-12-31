@@ -1,14 +1,35 @@
+import { Capacitor } from '@capacitor/core';
 import type { IgutaWord } from '../data/anagutaDatabase';
 
 export interface PlayResult {
-  source: 'recorded' | 'tts' | 'speech' | 'error';
+  source: 'recorded' | 'tts' | 'native' | 'speech' | 'synth' | 'error';
   message?: string;
+}
+
+interface IgutaAudioPluginInterface {
+  speak: (opts: { text: string; rate?: number }) => Promise<{ spoken?: boolean; reason?: string }>;
+  stop: () => Promise<void>;
 }
 
 const TTS_CACHE_NAME = 'iguta-tts-audio-v1';
 const clientAudioCache = new Map<string, string>();
 let recordedClipsByTargetId = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
+
+function isNativeApp(): boolean {
+  try {
+    return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+function getNativeAudioPlugin(): IgutaAudioPluginInterface | null {
+  if (!isNativeApp()) return null;
+  const plugins = (Capacitor as unknown as { Plugins?: Record<string, unknown> }).Plugins;
+  const plugin = plugins?.IgutaAudio as IgutaAudioPluginInterface | undefined;
+  return plugin && typeof plugin.speak === 'function' ? plugin : null;
+}
 
 export function setRecordedVoiceClips(clips: Record<string, string>): void {
   const next = new Map<string, string>();
@@ -20,8 +41,8 @@ export function setRecordedVoiceClips(clips: Record<string, string>): void {
   recordedClipsByTargetId = next;
 }
 
-export function hasRecordedVoiceClip(targetId: string): boolean {
-  return recordedClipsByTargetId.has(targetId);
+export function hasRecordedVoiceClip(targetId: string, embeddedDataUrl?: string): boolean {
+  return Boolean(embeddedDataUrl?.startsWith('data:audio/')) || recordedClipsByTargetId.has(targetId);
 }
 
 function buildPersistentCacheKey(cacheKey: string): string {
@@ -87,7 +108,7 @@ export interface OfflinePackProgress {
 }
 
 export async function downloadOfflineAudioPack(
-  words: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic'>[],
+  words: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic' | 'audioDataUrl'>[],
   onProgress: (progress: OfflinePackProgress) => void,
   signal?: AbortSignal,
 ): Promise<OfflinePackProgress> {
@@ -97,6 +118,7 @@ export async function downloadOfflineAudioPack(
   let speechFallbackCount = 0;
   let cursor = 0;
   const concurrency = 3;
+  const native = isNativeApp();
 
   const worker = async () => {
     while (cursor < words.length) {
@@ -104,7 +126,7 @@ export async function downloadOfflineAudioPack(
       const word = words[cursor++];
       if (!word) break;
 
-      if (recordedClipsByTargetId.has(word.id)) {
+      if (hasRecordedVoiceClip(word.id, word.audioDataUrl)) {
         cachedAudioCount += 1;
         completed += 1;
         onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
@@ -121,7 +143,7 @@ export async function downloadOfflineAudioPack(
         continue;
       }
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (native || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         speechFallbackCount += 1;
         completed += 1;
         onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
@@ -180,6 +202,10 @@ function stopCurrentPlayback() {
     activeAudio.currentTime = 0;
     activeAudio = null;
   }
+  const nativePlugin = getNativeAudioPlugin();
+  if (nativePlugin && typeof nativePlugin.stop === 'function') {
+    void nativePlugin.stop().catch(() => {});
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
@@ -205,48 +231,159 @@ function playDataUrl(dataUrl: string, slow: boolean): Promise<void> {
   });
 }
 
-function playBrowserSpeech(text: string, slow: boolean): Promise<void> {
-  return new Promise((resolve, reject) => {
+function getVoicesWithWait(): Promise<SpeechSynthesisVoice[]> {
+  return new Promise((resolve) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      reject(new Error('Device speech synthesis unavailable'));
+      resolve([]);
       return;
     }
+    const immediate = window.speechSynthesis.getVoices();
+    if (immediate.length > 0) {
+      resolve(immediate);
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.speechSynthesis.removeEventListener?.('voiceschanged', done);
+      resolve(window.speechSynthesis.getVoices());
+    };
+    window.speechSynthesis.addEventListener?.('voiceschanged', done);
+    window.setTimeout(done, 250);
+  });
+}
+
+async function playBrowserSpeech(text: string, slow: boolean): Promise<void> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    throw new Error('Device speech synthesis unavailable');
+  }
+  const voices = await getVoicesWithWait();
+  if (voices.length === 0) {
+    throw new Error('No system speech voices installed');
+  }
+  await new Promise<void>((resolve, reject) => {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = slow ? 0.68 : 0.92;
     utterance.pitch = 1.0;
-    const voices = window.speechSynthesis.getVoices();
     const preferred =
       voices.find((v) => v.lang.toLowerCase().includes('en-ng')) ||
       voices.find((v) => v.lang.toLowerCase().includes('en-gb')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      voices[0];
     if (preferred) {
       utterance.voice = preferred;
     }
-    utterance.onend = () => resolve();
-    utterance.onerror = () => reject(new Error('Speech synthesis failed'));
+    let finished = false;
+    const timer = window.setTimeout(() => {
+      if (!finished) {
+        finished = true;
+        resolve();
+      }
+    }, Math.max(1800, text.length * 140));
+    utterance.onend = () => {
+      if (!finished) {
+        finished = true;
+        window.clearTimeout(timer);
+        resolve();
+      }
+    };
+    utterance.onerror = () => {
+      if (!finished) {
+        finished = true;
+        window.clearTimeout(timer);
+        reject(new Error('Speech synthesis failed'));
+      }
+    };
     window.speechSynthesis.speak(utterance);
   });
 }
 
+/**
+ * Syllabic tone-contour synthesizer fallback using Web Audio API.
+ * Guarantees audible, rhythm-matched tonal feedback on every device even when
+ * no SpeechSynthesis voice or network connection exists.
+ */
+function playPhoneticSynth(iguta: string, phonetic: string, slow: boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined') {
+      reject(new Error('Audio unavailable'));
+      return;
+    }
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) {
+      reject(new Error('Web Audio unavailable'));
+      return;
+    }
+
+    const ctx = new Ctor();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const syllables = phonetic
+      .split(/[\s\-·]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+    const items = syllables.length > 0 ? syllables : [phonetic || iguta];
+    const stepDur = slow ? 0.24 : 0.16;
+    const gapDur = slow ? 0.06 : 0.04;
+
+    items.forEach((syl, idx) => {
+      const start = ctx.currentTime + idx * (stepDur + gapDur);
+      const isStressed = syl === syl.toUpperCase() && /[A-Z]/.test(syl);
+      const hasHighTone = /[áéíóúÁÉÍÓÚ]/.test(iguta);
+      const baseFreq = isStressed ? (hasHighTone ? 392 : 349.23) : 261.63;
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, start);
+      osc.frequency.exponentialRampToValueAtTime(isStressed ? baseFreq * 1.08 : baseFreq * 0.94, start + stepDur);
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.11, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + stepDur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + stepDur + 0.02);
+    });
+
+    const totalMs = Math.round(items.length * (stepDur + gapDur) * 1000) + 60;
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+      resolve();
+    }, totalMs);
+  });
+}
+
 export async function playWordPronunciation(
-  word: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic'>,
+  word: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic' | 'audioDataUrl'>,
   options: { slow?: boolean } = {},
 ): Promise<PlayResult> {
   const slow = Boolean(options.slow);
   stopCurrentPlayback();
 
-  // 1. Highest priority: Native Elder Voice Clip recorded in Admin
-  const recordedClip = recordedClipsByTargetId.get(word.id);
-  if (recordedClip) {
+  // 1. Highest priority: Merged App Data audio clip OR Elder Voice Clip recorded in Admin
+  const mergedOrRecordedClip = word.audioDataUrl?.startsWith('data:audio/')
+    ? word.audioDataUrl
+    : recordedClipsByTargetId.get(word.id);
+
+  if (mergedOrRecordedClip) {
     try {
-      await playDataUrl(recordedClip, slow);
+      await playDataUrl(mergedOrRecordedClip, slow);
       return { source: 'recorded' };
     } catch {
       // Fall through if local playback fails
     }
   }
 
-  const spokenText = word.phonetic.replace(/-/g, ' ');
+  const spokenText = (word.phonetic || word.iguta).replace(/-/g, ' ');
   const cacheKey = `${word.id}::${slow ? 'slow' : 'normal'}`;
   const fallbackNormalKey = `${word.id}::normal`;
   const cachedUrl =
@@ -264,9 +401,25 @@ export async function playWordPronunciation(
     }
   }
 
-  // When offline, skip the remote TTS fetch immediately and use device voice
+  // 2. Native Android APK offline TextToSpeech bridge (bypasses missing https://localhost/api/tts)
+  const nativeAudio = getNativeAudioPlugin();
+  if (nativeAudio) {
+    try {
+      const res = await nativeAudio.speak({
+        text: spokenText,
+        rate: slow ? 0.68 : 0.92,
+      });
+      if (res?.spoken) {
+        return { source: 'native' };
+      }
+    } catch {
+      // Fall through to Web Speech / Synth fallback
+    }
+  }
+
+  // 3. Hosted Web App TTS endpoint when online and not inside static Capacitor APK
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-  if (isOnline) {
+  if (isOnline && !isNativeApp()) {
     try {
       const response = await fetch('/api/tts', {
         method: 'POST',
@@ -293,15 +446,24 @@ export async function playWordPronunciation(
         }
       }
     } catch {
-      // Graceful fallback to browser speech synthesis below
+      // Graceful fallback below
     }
   }
 
+  // 4. Browser Web Speech API fallback (desktop/mobile browsers)
   try {
     await playBrowserSpeech(spokenText, slow);
+    return { source: 'speech' };
+  } catch {
+    // Fall through to tonal syllable synthesizer
+  }
+
+  // 5. Guaranteed offline Web Audio syllabic tone-contour synthesizer
+  try {
+    await playPhoneticSynth(word.iguta, word.phonetic, slow);
     return {
-      source: 'speech',
-      message: 'Playing device voice pronunciation',
+      source: 'synth',
+      message: `Playing syllable tone guide: ${word.phonetic}`,
     };
   } catch (err) {
     return {

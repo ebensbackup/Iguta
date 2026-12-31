@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { QuizQuestion } from '../utils/learningEngine';
 import { calculateXpReward, isTypingAnswerCorrect } from '../utils/learningEngine';
+import { playSoundEffect } from '../utils/soundEffects';
 import { AudioButton } from './AudioButton';
 
 interface QuizRunnerProps {
@@ -91,8 +92,10 @@ export function QuizRunner({
       setChecked(true);
       setCurrentPassed(passed);
       if (passed) {
+        playSoundEffect('correct');
         setScore((s) => s + 1);
       } else {
+        playSoundEffect('wrong');
         onLoseHeart();
       }
       return;
@@ -103,8 +106,10 @@ export function QuizRunner({
     setChecked(true);
     setCurrentPassed(passed);
     if (passed) {
+      playSoundEffect('correct');
       setScore((s) => s + 1);
     } else {
+      playSoundEffect('wrong');
       onLoseHeart();
     }
   };
@@ -117,6 +122,7 @@ export function QuizRunner({
       setSelectedLeftPairId(null);
       setSelectedRightPairId(null);
       setPairMismatchIds(null);
+      playSoundEffect('correct');
 
       if (nextMatched.length >= current.pairs.length) {
         const passed = pairMistakes <= 1;
@@ -129,6 +135,7 @@ export function QuizRunner({
         }
       }
     } else {
+      playSoundEffect('wrong');
       setPairMistakes((m) => m + 1);
       setPairMismatchIds([leftId, rightId]);
       window.setTimeout(() => {
@@ -165,12 +172,14 @@ export function QuizRunner({
 
   const handleNext = () => {
     if (index + 1 >= questions.length) {
+      playSoundEffect('complete');
       setFinished(true);
       const finalScore = score;
       const xpEarned = calculateXpReward(finalScore, questions.length, mode);
       onComplete({ score: finalScore, total: questions.length, xpEarned });
       return;
     }
+    playSoundEffect('tap');
     setIndex((i) => i + 1);
     resetQuestionState();
   };
@@ -504,8 +513,11 @@ export function QuizRunner({
                   key={opt.id}
                   type="button"
                   disabled={checked}
-                  onClick={() => setSelectedId(opt.id)}
-                  className={`p-4 rounded-2xl border-2 border-b-4 text-left transition-all cursor-pointer disabled:cursor-default flex items-start gap-3 ${stateClasses}`}
+                  onClick={() => {
+                    playSoundEffect('tap');
+                    setSelectedId(opt.id);
+                  }}
+                  className={`p-4 rounded-2xl border-2 border-b-4 text-left transition-all cursor-pointer active:scale-[0.98] disabled:cursor-default flex items-start gap-3 ${stateClasses}`}
                 >
                   <span className="w-7 h-7 rounded-lg bg-black/5 flex items-center justify-center font-mono text-xs font-bold shrink-0 mt-0.5">
                     {optIdx + 1}

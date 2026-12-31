@@ -14,6 +14,7 @@ import {
   Square,
   Volume2,
   Search,
+  Download,
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
@@ -25,8 +26,8 @@ import {
   type IgutaSentence,
   type SentenceCategory,
 } from '../data/igutaSentences';
+import { buildMergedAppAudioBundle, type MergedAudioEntry } from '../data/bundledAudioClips';
 import type { HistoryItem } from '../data/anagutaHistory';
-import { ADMIN_EMAILS } from '../lib/firebase';
 import {
   parseBulkWordImport,
   validateSentenceForm,
@@ -56,7 +57,6 @@ interface AdminDashboardViewProps {
   historyEntries: HistoryItem[];
   isSignedIn: boolean;
   isAdmin: boolean;
-  userEmail: string | null;
   onSignIn: () => void;
   onCreateWord: (word: Omit<IgutaWord, 'id' | 'unitId'>) => Promise<void>;
   onBulkCreateWords: (words: Omit<IgutaWord, 'id' | 'unitId'>[]) => Promise<number>;
@@ -132,7 +132,6 @@ export function AdminDashboardView({
   historyEntries,
   isSignedIn,
   isAdmin,
-  userEmail,
   onSignIn,
   onCreateWord,
   onBulkCreateWords,
@@ -615,7 +614,7 @@ export function AdminDashboardView({
           {isAdmin ? (
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#EBF5EE] border border-[#15803D]/30 text-xs font-semibold text-[#14532D]">
               <ShieldCheck className="w-4 h-4" />
-              Cloud Admin Verified ({userEmail})
+              Cloud Admin Verified
             </div>
           ) : (
             <button
@@ -624,7 +623,7 @@ export function AdminDashboardView({
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#15803D] border-b-4 border-[#14532D] text-white text-xs font-semibold hover:bg-[#166534] cursor-pointer whitespace-nowrap"
             >
               <LogIn className="w-4 h-4" />
-              {isSignedIn ? 'Switch to Admin Account' : 'Sign In as Admin'}
+              {isSignedIn ? 'Switch Account' : 'Sign In'}
             </button>
           )}
         </div>
@@ -633,7 +632,7 @@ export function AdminDashboardView({
       {/* Mode Notice for Non-Admins */}
       {!isAdmin && (
         <div className="rounded-2xl bg-white border border-[#D9E2DB] p-4 sm:px-5 text-sm text-[#4F6356]">
-          Publishing to the <strong className="text-[#142119]">shared cloud dictionary</strong> requires signing in with a verified admin account (<span className="font-mono text-xs">{ADMIN_EMAILS.join(', ')}</span>). Entries you add right now are saved locally on this device so you can test every feature immediately.
+          Publishing to the <strong className="text-[#142119]">shared cloud dictionary</strong> requires signing in with an authorized account. Entries added locally are saved on this device.
         </div>
       )}
 
@@ -1628,6 +1627,96 @@ export function AdminDashboardView({
                     </button>
                   </div>
                 )}
+
+                <div className="rounded-2xl bg-[#F6F8F6] border border-[#E5ECE6] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-[#4F6356]">
+                    <strong className="text-[#142119]">Merged App Data &amp; Audio Bundle</strong>
+                    <p className="mt-0.5">
+                      Export words, sentences, and recorded voice clips merged together, or import an exported audio bundle.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clipEntries: Record<string, MergedAudioEntry> = {};
+                        for (const [id, c] of Object.entries(recordedClips)) {
+                          clipEntries[id] = {
+                            targetId: c.targetId,
+                            targetType: c.targetType,
+                            mimeType: c.mimeType,
+                            audioDataUrl: c.audioDataUrl,
+                            durationMs: c.durationMs,
+                          };
+                        }
+                        const bundle = buildMergedAppAudioBundle({
+                          words: allWords,
+                          sentences: allSentences,
+                          clips: clipEntries,
+                        });
+                        const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                          type: 'application/json',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `iguta-path-merged-audio-${new Date().toISOString().slice(0, 10)}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setVoiceNotice('Exported merged app data and audio bundle.');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#D9E2DB] text-xs font-semibold text-[#142119] hover:bg-[#EBF5EE] cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#15803D]" />
+                      Export Merged Bundle
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534] cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      Import Audio Bundle
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            const parsed = JSON.parse(await file.text()) as {
+                              audioClips?: Record<string, VoiceClipEntry>;
+                            };
+                            const entries = Object.values(parsed.audioClips || {});
+                            if (entries.length === 0) {
+                              setVoiceError('No audio clips found inside that bundle file.');
+                              return;
+                            }
+                            setVoiceBusy(true);
+                            let saved = 0;
+                            for (const clip of entries) {
+                              const check = validateVoiceClipInput(clip);
+                              if (check.ok && check.cleanMime) {
+                                await onSaveVoiceClip({
+                                  targetId: clip.targetId,
+                                  targetType: clip.targetType === 'sentence' ? 'sentence' : 'word',
+                                  mimeType: check.cleanMime,
+                                  audioDataUrl: clip.audioDataUrl,
+                                  durationMs: Math.round(clip.durationMs),
+                                });
+                                saved += 1;
+                              }
+                            }
+                            setVoiceNotice(`Merged ${saved} audio clips into app data.`);
+                          } catch (err) {
+                            setVoiceError(
+                              err instanceof Error ? err.message : 'Unable to parse audio bundle.',
+                            );
+                          } finally {
+                            setVoiceBusy(false);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
               </>
             ) : (
               <p className="text-sm text-[#4F6356]">Select a word or sentence on the left to record.</p>

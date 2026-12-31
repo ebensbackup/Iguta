@@ -15,6 +15,9 @@ export interface IgutaSentence {
   note?: string;
   keyWords?: string[];
   source: string;
+  audioDataUrl?: string;
+  audioMimeType?: string;
+  audioDurationMs?: number;
 }
 
 export const SENTENCE_CATEGORY_LABELS: Record<SentenceCategory | 'all', string> = {

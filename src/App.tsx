@@ -12,9 +12,10 @@ import {
   RefreshCw,
   ShieldCheck,
   Trophy,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
-  COMMUNITY_LEARNERS,
   IGUTA_WORDS,
   LEARNING_UNITS,
   type IgutaWord,
@@ -26,6 +27,13 @@ import {
   type HistoryItem,
 } from './data/anagutaHistory';
 import { IGUTA_SENTENCES, type IgutaSentence } from './data/igutaSentences';
+import {
+  BUNDLED_AUDIO_CLIPS,
+  buildMergedAppAudioBundle,
+  mergeAudioIntoSentences,
+  mergeAudioIntoWords,
+  type MergedAudioEntry,
+} from './data/bundledAudioClips';
 import {
   auth,
   createCloudHistoryEntry,
@@ -81,6 +89,11 @@ import {
 } from './utils/notifications';
 import { slugifyRecordId } from './utils/wordValidator';
 import { hydrateAllCachedData, writeCachedData } from './utils/deviceCache';
+import {
+  isSoundEffectsEnabled,
+  playSoundEffect,
+  setSoundEffectsEnabled,
+} from './utils/soundEffects';
 import { LearnView } from './components/LearnView';
 import { QuizRunner } from './components/QuizRunner';
 import { FlashcardsView } from './components/FlashcardsView';
@@ -94,19 +107,18 @@ import { NotificationsModal } from './components/NotificationsModal';
 
 type TabKey = 'learn' | 'flashcards' | 'dictionary' | 'history' | 'leaderboard' | 'admin';
 
-const VALID_TABS: TabKey[] = [
+const PUBLIC_TABS: TabKey[] = [
   'learn',
   'flashcards',
   'dictionary',
   'history',
   'leaderboard',
-  'admin',
 ];
 
 function getInitialTab(): TabKey {
   if (typeof window === 'undefined') return 'learn';
   const param = new URLSearchParams(window.location.search).get('tab');
-  return param && VALID_TABS.includes(param as TabKey) ? (param as TabKey) : 'learn';
+  return param && PUBLIC_TABS.includes(param as TabKey) ? (param as TabKey) : 'learn';
 }
 
 const STORAGE_LEARNER = 'iguta_path_learner_v1';
@@ -236,10 +248,18 @@ export default function App() {
   const [reminderPrefs, setReminderPrefs] = useState<ReminderPreferences>(() =>
     readReminderPreferences(),
   );
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(() => isSoundEffectsEnabled());
   const [activeSession, setActiveSession] = useState<ActiveQuizSession | null>(null);
 
   const todayKey = useMemo(() => getTodayKey(), []);
   const adminFlag = isAdminUser(user);
+
+  // Never allow unauthorized users to stay on admin route
+  useEffect(() => {
+    if (!adminFlag && activeTab === 'admin') {
+      setActiveTab('learn');
+    }
+  }, [adminFlag, activeTab]);
 
   // Initial Firestore connectivity verification & on-device Cache API hydration
   useEffect(() => {
@@ -281,7 +301,10 @@ export default function App() {
         setCloudHistory((prev) => (prev.length > 0 ? prev : snap.cloudHistory!));
       }
       if (snap.leaderboard?.length) {
-        setCloudLeaderboard((prev) => (prev.length > 0 ? prev : snap.leaderboard!));
+        const realOnly = snap.leaderboard.filter((entry) => !entry.uid.startsWith('community-'));
+        if (realOnly.length > 0) {
+          setCloudLeaderboard((prev) => (prev.length > 0 ? prev : realOnly));
+        }
       }
       if (snap.reminderPrefs) {
         setReminderPrefs(snap.reminderPrefs);
@@ -345,7 +368,66 @@ export default function App() {
     }
   }, [cloudLeaderboard]);
 
+  const customWords = useMemo(() => {
+    const map = new Map<string, IgutaWord>();
+    for (const w of localWords) map.set(w.id, w);
+    for (const w of cloudWords) map.set(w.id, w);
+    return Array.from(map.values());
+  }, [localWords, cloudWords]);
+
+  const customWordIds = useMemo(() => new Set(customWords.map((w) => w.id)), [customWords]);
+
+  const customSentences = useMemo(() => {
+    const map = new Map<string, IgutaSentence>();
+    for (const s of localSentences) map.set(s.id, s);
+    for (const s of cloudSentences) map.set(s.id, s);
+    return Array.from(map.values());
+  }, [localSentences, cloudSentences]);
+
+  const recordedClips = useMemo(
+    () => ({ ...localVoiceClips, ...cloudVoiceClips }),
+    [localVoiceClips, cloudVoiceClips],
+  );
+
+  const mergedAudioClips = useMemo(() => {
+    const out: Record<string, MergedAudioEntry> = { ...BUNDLED_AUDIO_CLIPS };
+    for (const [targetId, clip] of Object.entries(recordedClips)) {
+      out[targetId] = {
+        targetId: clip.targetId,
+        targetType: clip.targetType,
+        mimeType: clip.mimeType,
+        audioDataUrl: clip.audioDataUrl,
+        durationMs: clip.durationMs,
+      };
+    }
+    return out;
+  }, [recordedClips]);
+
+  // Audio clips merged directly into words & sentences data
+  const allWords = useMemo(
+    () => mergeAudioIntoWords([...IGUTA_WORDS, ...customWords], mergedAudioClips),
+    [customWords, mergedAudioClips],
+  );
+
+  const allSentences = useMemo(
+    () => mergeAudioIntoSentences([...IGUTA_SENTENCES, ...customSentences], mergedAudioClips),
+    [customSentences, mergedAudioClips],
+  );
+
+  useEffect(() => {
+    const urlMap: Record<string, string> = {};
+    for (const [targetId, clip] of Object.entries(mergedAudioClips)) {
+      urlMap[targetId] = clip.audioDataUrl;
+    }
+    setRecordedVoiceClips(urlMap);
+  }, [mergedAudioClips]);
+
   const handleSyncDeviceCache = useCallback(async () => {
+    const mergedBundle = buildMergedAppAudioBundle({
+      words: allWords,
+      sentences: allSentences,
+      clips: mergedAudioClips,
+    });
     await Promise.all([
       writeCachedData('learner', learner),
       writeCachedData('local-words', localWords),
@@ -358,8 +440,12 @@ export default function App() {
       writeCachedData('cloud-history', cloudHistory),
       writeCachedData('leaderboard', cloudLeaderboard),
       writeCachedData('reminder-prefs', reminderPrefs),
+      writeCachedData('merged-audio-bundle', mergedBundle),
     ]);
   }, [
+    allWords,
+    allSentences,
+    mergedAudioClips,
     learner,
     localWords,
     cloudWords,
@@ -373,16 +459,8 @@ export default function App() {
     reminderPrefs,
   ]);
 
-  const syncCloudForUser = useCallback(async (nextUser: User) => {
-    if (!nextUser.emailVerified) {
-      return;
-    }
+  const refreshCloudReads = useCallback(async (nextUser: User) => {
     try {
-      await syncPrivateProfile(nextUser);
-      const guestSeed = readStorage<LearnerState>(STORAGE_LEARNER, DEFAULT_LEARNER);
-      const synced = await loadOrCreateLearnerProfile(nextUser, guestSeed);
-      setLearner(synced);
-
       const includeDrafts = isAdminUser(nextUser);
       const [lb, cw, cs, cv, ch] = await Promise.all([
         fetchPublicLeaderboard(),
@@ -391,7 +469,7 @@ export default function App() {
         fetchVoiceClips(includeDrafts),
         fetchHistoryEntries(),
       ]);
-      setCloudLeaderboard(lb);
+      setCloudLeaderboard(lb.filter((entry) => !entry.uid.startsWith('community-')));
       setCloudWords(cw.map(cloudWordToIgutaWord));
       setCloudSentences(cs.map(cloudSentenceToIgutaSentence));
 
@@ -415,9 +493,27 @@ export default function App() {
         })),
       );
     } catch (err) {
-      console.error('Cloud sync notice:', err);
+      console.error('Cloud read sync notice:', err);
     }
   }, []);
+
+  const syncCloudForUser = useCallback(
+    async (nextUser: User) => {
+      if (!nextUser.emailVerified) {
+        return;
+      }
+      try {
+        await syncPrivateProfile(nextUser);
+        const guestSeed = readStorage<LearnerState>(STORAGE_LEARNER, DEFAULT_LEARNER);
+        const synced = await loadOrCreateLearnerProfile(nextUser, guestSeed);
+        setLearner(synced);
+        await refreshCloudReads(nextUser);
+      } catch (err) {
+        console.error('Cloud sync notice:', err);
+      }
+    },
+    [refreshCloudReads],
+  );
 
   // Auth listener & cloud sync
   useEffect(() => {
@@ -430,49 +526,24 @@ export default function App() {
         return;
       }
 
+      if (nextUser.displayName) {
+        const cleanName = sanitizeDisplayName(nextUser.displayName);
+        setLearner((prev) =>
+          prev.uid === nextUser.uid && prev.displayName !== 'Guest Learner'
+            ? prev
+            : { ...prev, displayName: cleanName },
+        );
+      }
+
       if (nextUser.emailVerified) {
         await syncCloudForUser(nextUser);
+      } else {
+        await refreshCloudReads(nextUser);
       }
       setAuthReady(true);
     });
     return unsubscribe;
-  }, [syncCloudForUser]);
-
-  const customWords = useMemo(() => {
-    const map = new Map<string, IgutaWord>();
-    for (const w of localWords) map.set(w.id, w);
-    for (const w of cloudWords) map.set(w.id, w);
-    return Array.from(map.values());
-  }, [localWords, cloudWords]);
-
-  const customWordIds = useMemo(() => new Set(customWords.map((w) => w.id)), [customWords]);
-
-  const allWords = useMemo(() => [...IGUTA_WORDS, ...customWords], [customWords]);
-
-  const customSentences = useMemo(() => {
-    const map = new Map<string, IgutaSentence>();
-    for (const s of localSentences) map.set(s.id, s);
-    for (const s of cloudSentences) map.set(s.id, s);
-    return Array.from(map.values());
-  }, [localSentences, cloudSentences]);
-
-  const allSentences = useMemo(
-    () => [...IGUTA_SENTENCES, ...customSentences],
-    [customSentences],
-  );
-
-  const recordedClips = useMemo(
-    () => ({ ...localVoiceClips, ...cloudVoiceClips }),
-    [localVoiceClips, cloudVoiceClips],
-  );
-
-  useEffect(() => {
-    const urlMap: Record<string, string> = {};
-    for (const [targetId, clip] of Object.entries(recordedClips)) {
-      urlMap[targetId] = clip.audioDataUrl;
-    }
-    setRecordedVoiceClips(urlMap);
-  }, [recordedClips]);
+  }, [syncCloudForUser, refreshCloudReads]);
 
   // Daily study notification check
   useEffect(() => {
@@ -499,8 +570,11 @@ export default function App() {
 
   const baseLearnersPool = useMemo(() => {
     const merged = new Map<string, Omit<RankedLearner, 'rank' | 'isCurrentUser'>>();
-    for (const c of COMMUNITY_LEARNERS) merged.set(c.uid, c);
-    for (const c of cloudLeaderboard) merged.set(c.uid, c);
+    for (const c of cloudLeaderboard) {
+      if (!c.uid.startsWith('community-')) {
+        merged.set(c.uid, c);
+      }
+    }
     return Array.from(merged.values());
   }, [cloudLeaderboard]);
 
@@ -675,6 +749,9 @@ export default function App() {
         xpEarned: result.xpEarned,
         dateKey: todayKey,
       }).catch((err) => console.error('Quiz history write failed:', err));
+      void fetchPublicLeaderboard()
+        .then((lb) => setCloudLeaderboard(lb.filter((e) => !e.uid.startsWith('community-'))))
+        .catch(() => {});
     }
   };
 
@@ -978,13 +1055,31 @@ export default function App() {
     { key: 'dictionary', label: 'Dictionary', shortLabel: 'Dict', icon: BookOpen },
     { key: 'history', label: 'History', shortLabel: 'History', icon: History },
     { key: 'leaderboard', label: 'Leaderboard', shortLabel: 'Ranks', icon: Trophy },
-    { key: 'admin', label: 'Admin', shortLabel: 'Admin', icon: ShieldCheck },
+    ...(adminFlag
+      ? [{ key: 'admin' as const, label: 'Admin', shortLabel: 'Admin', icon: ShieldCheck }]
+      : []),
   ];
 
   const handleNav = (tab: TabKey) => {
+    if (tab === 'admin' && !adminFlag) return;
+    playSoundEffect('tap');
     setActiveSession(null);
     setActiveTab(tab);
+    if (tab === 'leaderboard' && user) {
+      void fetchPublicLeaderboard()
+        .then((lb) => setCloudLeaderboard(lb.filter((e) => !e.uid.startsWith('community-'))))
+        .catch(() => {});
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleSfx = () => {
+    const next = !sfxEnabled;
+    setSfxEnabled(next);
+    setSoundEffectsEnabled(next);
+    if (next) {
+      playSoundEffect('tap');
+    }
   };
 
   const handleHeaderNavKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
@@ -1006,7 +1101,7 @@ export default function App() {
     <div className="min-h-screen bg-[#F6F8F6] text-[#142119] flex flex-col">
       {/* Clean 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#D9E2DB]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -1041,8 +1136,17 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Reminders & Account Action */}
+          {/* Zone 3: Sound, Reminders & Account Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleSfx}
+              aria-label={sfxEnabled ? 'Mute app sound effects' : 'Enable app sound effects'}
+              title={sfxEnabled ? 'Sound effects on' : 'Sound effects muted'}
+              className="p-2 rounded-xl bg-[#F6F8F6] border border-[#D9E2DB] text-[#142119] hover:bg-[#EBF5EE] hover:text-[#15803D] transition-colors cursor-pointer shrink-0"
+            >
+              {sfxEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-[#4F6356]" />}
+            </button>
             <button
               type="button"
               onClick={() => setShowNotificationsModal(true)}
@@ -1203,7 +1307,7 @@ export default function App() {
             onSignIn={() => handleOpenAuth('signup')}
             onUpdateDisplayName={handleUpdateDisplayName}
           />
-        ) : (
+        ) : activeTab === 'admin' && adminFlag ? (
           <AdminDashboardView
             totalWordsCount={allWords.length}
             baseNumbersCount={baseNumbersCount}
@@ -1215,7 +1319,6 @@ export default function App() {
             historyEntries={allHistoryEntries}
             isSignedIn={Boolean(user)}
             isAdmin={adminFlag}
-            userEmail={user?.email || null}
             onSignIn={() => handleOpenAuth('signin')}
             onCreateWord={handleCreateWord}
             onBulkCreateWords={handleBulkCreateWords}
@@ -1227,6 +1330,18 @@ export default function App() {
             onSaveVoiceClip={handleSaveVoiceClip}
             onDeleteVoiceClip={handleDeleteVoiceClip}
             onDeleteHistory={handleDeleteHistory}
+          />
+        ) : (
+          <LearnView
+            units={LEARNING_UNITS}
+            allWords={allWords}
+            learner={learner}
+            todayKey={todayKey}
+            topLearners={rankedTotal}
+            onStartLesson={handleStartLesson}
+            onStartDailyQuiz={handleStartDailyQuiz}
+            onNavigate={handleNav}
+            onOpenSentences={handleOpenSentences}
           />
         )}
       </main>
@@ -1242,7 +1357,9 @@ export default function App() {
       {/* Compact Mobile Bottom Navigation (56px, well under 15% of 844px viewport) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white border-t border-[#D9E2DB] grid grid-cols-6"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white border-t border-[#D9E2DB] grid ${
+          adminFlag ? 'grid-cols-6' : 'grid-cols-5'
+        }`}
       >
         {navItems.map((item) => {
           const Icon = item.icon;

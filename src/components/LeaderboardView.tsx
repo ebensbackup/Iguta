@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Trophy, Flame, Zap, Cloud, UserCheck, LogIn } from 'lucide-react';
+import { Trophy, Flame, Zap, Cloud, UserCheck, LogIn, Users } from 'lucide-react';
 import type { LearnerState, RankedLearner } from '../utils/learningEngine';
+import { playSoundEffect } from '../utils/soundEffects';
 
 interface LeaderboardViewProps {
   rankedTotal: RankedLearner[];
@@ -34,7 +35,8 @@ export function LeaderboardView({
   const [nameDraft, setNameDraft] = useState(learner.displayName);
 
   const list = sortBy === 'xp' ? rankedTotal : sortBy === 'weeklyXp' ? rankedWeekly : rankedStreak;
-  const top3 = list.slice(0, 3);
+  const hasRealPeers = list.length >= 2;
+  const top3 = hasRealPeers ? list.slice(0, 3) : [];
   const myEntry = list.find((item) => item.isCurrentUser);
 
   const metricLabel = sortBy === 'xp' ? 'Total XP' : sortBy === 'weeklyXp' ? 'Weekly XP' : 'Streak';
@@ -45,6 +47,7 @@ export function LeaderboardView({
     e.preventDefault();
     const cleaned = nameDraft.trim();
     if (!cleaned) return;
+    playSoundEffect('correct');
     onUpdateDisplayName(cleaned);
     setEditingName(false);
   };
@@ -57,7 +60,7 @@ export function LeaderboardView({
             Community Leaderboard
           </h1>
           <p className="text-sm text-[#4F6356] mt-1">
-            Practice daily quizzes and lessons to climb the rankings alongside learners preserving Iguta.
+            Live rankings powered by verified learners practicing Iguta in the cloud.
           </p>
         </div>
 
@@ -73,7 +76,10 @@ export function LeaderboardView({
             <button
               key={key}
               type="button"
-              onClick={() => setSortBy(key)}
+              onClick={() => {
+                playSoundEffect('tap');
+                setSortBy(key);
+              }}
               className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 sortBy === key
                   ? 'bg-[#15803D] text-white'
@@ -86,61 +92,94 @@ export function LeaderboardView({
         </div>
       </div>
 
-      {/* Podium Top 3 */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-        {top3.map((entry) => {
-          const isFirst = entry.rank === 1;
-          return (
-            <div
-              key={entry.uid}
-              className={`rounded-3xl p-6 text-center border transition-colors ${
-                isFirst
-                  ? 'bg-[#15803D] border-[#14532D] border-b-[6px] border-b-[#C81E2B] text-white sm:order-2 sm:py-8'
-                  : entry.rank === 2
-                    ? 'bg-white border-[#D9E2DB] border-b-4 border-b-[#15803D] sm:order-1'
-                    : 'bg-white border-[#D9E2DB] border-b-4 border-b-[#C81E2B] sm:order-3'
-              }`}
-            >
+      {/* Podium Top 3 (shown only when real learners exist) */}
+      {hasRealPeers ? (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+          {top3.map((entry) => {
+            const isFirst = entry.rank === 1;
+            return (
               <div
-                className={`text-xs font-mono font-bold mb-3 ${
-                  isFirst ? 'text-white/85' : 'text-[#C81E2B]'
+                key={entry.uid}
+                className={`rounded-3xl p-6 text-center border transition-colors ${
+                  isFirst
+                    ? 'bg-[#15803D] border-[#14532D] border-b-[6px] border-b-[#C81E2B] text-white sm:order-2 sm:py-8'
+                    : entry.rank === 2
+                      ? 'bg-white border-[#D9E2DB] border-b-4 border-b-[#15803D] sm:order-1'
+                      : 'bg-white border-[#D9E2DB] border-b-4 border-b-[#C81E2B] sm:order-3'
                 }`}
               >
-                Rank #{entry.rank}
+                <div
+                  className={`text-xs font-mono font-bold mb-3 ${
+                    isFirst ? 'text-white/85' : 'text-[#C81E2B]'
+                  }`}
+                >
+                  Rank #{entry.rank}
+                </div>
+                <div
+                  className={`w-14 h-14 rounded-2xl mx-auto mb-3 flex items-center justify-center font-display text-xl font-bold ${
+                    isFirst ? 'bg-white text-[#15803D]' : AVATAR_BG[entry.avatarColor]
+                  }`}
+                >
+                  {entry.displayName.slice(0, 1).toUpperCase()}
+                </div>
+                <div className={`font-display text-lg font-bold ${isFirst ? 'text-white' : 'text-[#142119]'}`}>
+                  {entry.displayName}
+                  {entry.isCurrentUser ? ' (You)' : ''}
+                </div>
+                <div className={`text-xs mt-0.5 ${isFirst ? 'text-white/80' : 'text-[#4F6356]'}`}>
+                  {entry.clanNote || 'Cloud Learner'}
+                </div>
+                <div
+                  className={`font-mono text-2xl font-bold mt-4 tabular-nums ${
+                    isFirst ? 'text-white' : 'text-[#142119]'
+                  }`}
+                >
+                  {formatMetric(entry)}
+                </div>
+                <div
+                  className={`inline-flex items-center gap-1 text-xs mt-1 tabular-nums ${
+                    isFirst ? 'text-white/85' : 'text-[#4F6356]'
+                  }`}
+                >
+                  <Flame className={`w-3.5 h-3.5 ${isFirst ? 'text-white' : 'text-[#C81E2B]'}`} />
+                  {entry.streak} day streak
+                </div>
               </div>
-              <div
-                className={`w-14 h-14 rounded-2xl mx-auto mb-3 flex items-center justify-center font-display text-xl font-bold ${
-                  isFirst ? 'bg-white text-[#15803D]' : AVATAR_BG[entry.avatarColor]
-                }`}
-              >
-                {entry.displayName.slice(0, 1).toUpperCase()}
-              </div>
-              <div className={`font-display text-lg font-bold ${isFirst ? 'text-white' : 'text-[#142119]'}`}>
-                {entry.displayName}
-                {entry.isCurrentUser ? ' (You)' : ''}
-              </div>
-              <div className={`text-xs mt-0.5 ${isFirst ? 'text-white/80' : 'text-[#4F6356]'}`}>
-                {entry.clanNote || 'Iguta Learner'}
-              </div>
-              <div
-                className={`font-mono text-2xl font-bold mt-4 tabular-nums ${
-                  isFirst ? 'text-white' : 'text-[#142119]'
-                }`}
-              >
-                {formatMetric(entry)}
-              </div>
-              <div
-                className={`inline-flex items-center gap-1 text-xs mt-1 tabular-nums ${
-                  isFirst ? 'text-white/85' : 'text-[#4F6356]'
-                }`}
-              >
-                <Flame className={`w-3.5 h-3.5 ${isFirst ? 'text-white' : 'text-[#C81E2B]'}`} />
-                {entry.streak} day streak
-              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="bg-white border border-[#D9E2DB] rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-[#EBF5EE] text-[#15803D] flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
             </div>
-          );
-        })}
-      </div>
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#142119]">
+                Live Real-Learner Rankings Only
+              </h2>
+              <p className="text-sm text-[#4F6356] mt-0.5 leading-relaxed">
+                {isSignedIn
+                  ? 'No other verified cloud learners are listed yet. Complete daily lessons and invite Anaguta speakers to join!'
+                  : 'Sign in with a verified account to view live cloud rankings and publish your XP & daily streak.'}
+              </p>
+            </div>
+          </div>
+          {!isSignedIn && (
+            <button
+              type="button"
+              onClick={() => {
+                playSoundEffect('tap');
+                onSignIn();
+              }}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#15803D] border-b-4 border-[#14532D] text-white text-xs font-semibold hover:bg-[#166534] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-4 h-4" />
+              Create Account / Sign In
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Your Status / Cloud Sync Card */}
       <div className="bg-white border border-[#D9E2DB] rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Volume2, Loader2, Turtle, Mic } from 'lucide-react';
+import { Volume2, Turtle, Mic } from 'lucide-react';
 import type { IgutaWord } from '../data/anagutaDatabase';
 import { hasRecordedVoiceClip, playWordPronunciation } from '../utils/audioPlayer';
 
 interface AudioButtonProps {
-  word: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic'>;
+  word: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic' | 'audioDataUrl'>;
   size?: 'sm' | 'md' | 'lg';
   slow?: boolean;
   label?: string;
@@ -19,7 +19,7 @@ export function AudioButton({
   onFallbackNote,
 }: AudioButtonProps) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'playing'>('idle');
-  const isElderVoice = !slow && hasRecordedVoiceClip(word.id);
+  const isElderVoice = !slow && hasRecordedVoiceClip(word.id, word.audioDataUrl);
 
   const handlePlay = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -27,9 +27,7 @@ export function AudioButton({
     setStatus('loading');
     onFallbackNote?.(null);
     const result = await playWordPronunciation(word, { slow });
-    if (result.source === 'speech' && result.message) {
-      onFallbackNote?.(result.message);
-    } else if (result.source === 'error' && result.message) {
+    if ((result.source === 'synth' || result.source === 'error') && result.message) {
       onFallbackNote?.(result.message);
     }
     setStatus('playing');
@@ -53,16 +51,22 @@ export function AudioButton({
       ? `Play elder voice recording of ${word.iguta}`
       : `Play pronunciation of ${word.iguta}`;
 
+  const isActive = status === 'loading' || status === 'playing';
+
   return (
     <button
       type="button"
       onClick={handlePlay}
       aria-label={aria}
-      title={isElderVoice ? 'Native voice recording available' : undefined}
-      className={`inline-flex items-center justify-center font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-2 ${sizeClass} ${toneClass}`}
+      title={isElderVoice ? 'Merged native voice recording available' : undefined}
+      className={`inline-flex items-center justify-center font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-[0.97] active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-2 ${sizeClass} ${toneClass}`}
     >
-      {status === 'loading' ? (
-        <Loader2 className={size === 'lg' ? 'w-4 h-4 animate-spin' : 'w-3.5 h-3.5 animate-spin'} />
+      {isActive ? (
+        <span className="inline-flex items-end gap-0.5 h-3.5 w-3.5 justify-center" aria-hidden="true">
+          <span className="w-0.5 h-2 rounded-full bg-current animate-pulse" />
+          <span className="w-0.5 h-3.5 rounded-full bg-current animate-pulse" />
+          <span className="w-0.5 h-2.5 rounded-full bg-current animate-pulse" />
+        </span>
       ) : slow ? (
         <Turtle className={size === 'lg' ? 'w-4 h-4 text-[#C81E2B]' : 'w-3.5 h-3.5 text-[#C81E2B]'} />
       ) : isElderVoice ? (

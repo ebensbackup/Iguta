@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { LogIn, MailCheck, UserPlus, X } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Eye, EyeOff, LogIn, MailCheck, UserPlus, X } from 'lucide-react';
 import {
   formatAuthError,
   sendPasswordReset,
@@ -8,6 +9,7 @@ import {
   signInWithGoogle,
   signUpWithEmail,
 } from '../lib/firebase';
+import { playSoundEffect } from '../utils/soundEffects';
 
 interface AuthModalProps {
   open: boolean;
@@ -26,9 +28,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const isNative = (() => {
+    try {
+      return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  })();
+
+  useEffect(() => {
+    if (open) {
+      setMode(defaultMode);
+      setError(null);
+      setNotice(null);
+      setShowPassword(false);
+    }
+  }, [open, defaultMode]);
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -46,8 +66,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setBusy(true);
       try {
         await sendPasswordReset(email);
+        playSoundEffect('correct');
         setNotice(`Password reset link sent to ${email.trim()}. Check your inbox.`);
       } catch (err) {
+        playSoundEffect('wrong');
         setError(formatAuthError(err));
       } finally {
         setBusy(false);
@@ -69,6 +91,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         const res = await signUpWithEmail(displayName, email, password);
+        playSoundEffect('complete');
         onAuthSuccess?.(
           res.verificationSent
             ? `Account created! Check ${email.trim()} for your verification link to sync cloud progress.`
@@ -77,10 +100,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       } else {
         await signInWithEmail(email, password);
+        playSoundEffect('correct');
         onAuthSuccess?.();
         onClose();
       }
     } catch (err) {
+      playSoundEffect('wrong');
       setError(formatAuthError(err));
     } finally {
       setBusy(false);
@@ -93,9 +118,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setBusy(true);
     try {
       await signInWithGoogle();
+      playSoundEffect('correct');
       onAuthSuccess?.();
       onClose();
     } catch (err) {
+      playSoundEffect('wrong');
       setError(formatAuthError(err));
     } finally {
       setBusy(false);
@@ -127,7 +154,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'Reset Password'}
             </h2>
             <p className="text-xs text-[#4F6356] mt-0.5">
-              Save XP, daily streaks, and mastered words across your phone, tablet, and TV.
+              Save XP, daily streaks, and mastered words across your devices.
             </p>
           </div>
           <button
@@ -151,6 +178,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             role="tab"
             aria-selected={mode === 'signup'}
             onClick={() => {
+              playSoundEffect('tap');
               setMode('signup');
               setError(null);
               setNotice(null);
@@ -168,6 +196,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             role="tab"
             aria-selected={mode === 'signin' || mode === 'reset'}
             onClick={() => {
+              playSoundEffect('tap');
               setMode('signin');
               setError(null);
               setNotice(null);
@@ -258,24 +287,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 )}
               </div>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={6}
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F8F6] border border-[#D9E2DB] text-sm text-[#142119] focus:outline-none focus:ring-2 focus:ring-[#15803D] focus:bg-white"
-              />
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#F6F8F6] border border-[#D9E2DB] text-sm text-[#142119] focus:outline-none focus:ring-2 focus:ring-[#15803D] focus:bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#4F6356] hover:text-[#142119] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
           )}
 
           <button
             type="submit"
             disabled={busy}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#15803D] border-b-4 border-[#14532D] px-4 py-3 text-sm font-semibold text-white hover:bg-[#166534] disabled:opacity-50 cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#15803D] border-b-4 border-[#14532D] px-4 py-3 text-sm font-semibold text-white hover:bg-[#166534] disabled:opacity-50 cursor-pointer active:translate-y-[1px]"
           >
             {mode === 'signup' ? (
               <>
@@ -306,23 +345,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
         </form>
 
-        <div className="my-4 flex items-center gap-3 text-[11px] text-[#4F6356]">
-          <div className="h-px flex-1 bg-[#E5ECE6]" />
-          <span>or</span>
-          <div className="h-px flex-1 bg-[#E5ECE6]" />
-        </div>
+        {!isNative && (
+          <>
+            <div className="my-4 flex items-center gap-3 text-[11px] text-[#4F6356]">
+              <div className="h-px flex-1 bg-[#E5ECE6]" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-[#E5ECE6]" />
+            </div>
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={handleGoogle}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-[#D9E2DB] border-b-2 px-4 py-2.5 text-xs font-semibold text-[#142119] hover:bg-[#F6F8F6] disabled:opacity-50 cursor-pointer"
-        >
-          Continue with Google
-        </button>
-        <p className="mt-2.5 text-[11px] text-[#4F6356] text-center leading-relaxed">
-          Using Email &amp; Password stays completely inside the standalone app without opening Chrome.
-        </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleGoogle}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white border border-[#D9E2DB] border-b-2 px-4 py-2.5 text-xs font-semibold text-[#142119] hover:bg-[#F6F8F6] disabled:opacity-50 cursor-pointer"
+            >
+              Continue with Google
+            </button>
+          </>
+        )}
       </div>
     </div>,
     document.body,

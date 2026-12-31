@@ -155,7 +155,10 @@ export function formatAuthError(error: unknown): string {
     return 'Google sign-in popup was closed before completing.';
   }
   if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-    return 'Google sign-in popup is restricted inside standalone mobile APKs. Please use Email & Password above to create an account or sign in cleanly inside the app.';
+    return 'Google sign-in popup is restricted inside standalone mobile APKs. Please use Email & Password above to create an account or sign in inside the app.';
+  }
+  if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+    return 'Internet connection required to sign up or sync. Check your mobile data/Wi-Fi and try again.';
   }
   return msg || 'Authentication failed. Please try again.';
 }
@@ -200,6 +203,7 @@ export async function refreshCurrentUser(): Promise<User | null> {
   const current = auth.currentUser;
   if (!current) return null;
   await current.reload();
+  await current.getIdToken(true);
   return auth.currentUser;
 }
 
@@ -393,8 +397,7 @@ export async function fetchPublicLeaderboard(): Promise<Omit<RankedLearner, 'ran
   }
 }
 
-export const ADMIN_EMAIL = 'udaffoe@gmail.com';
-export const ADMIN_EMAILS = [
+const ADMIN_EMAILS = [
   'udaffoe@gmail.com',
   'ebensbackup@gmail.com',
   'ebenezerezekiel247@gmail.com',

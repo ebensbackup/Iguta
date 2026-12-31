@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Layers,
   Calculator,
+  Volume2,
 } from 'lucide-react';
 import {
   ANAGUTA_CLANS,
@@ -23,6 +24,8 @@ import {
   type LearnerState,
   type RankedLearner,
 } from '../utils/learningEngine';
+import { playWordPronunciation } from '../utils/audioPlayer';
+import { playSoundEffect } from '../utils/soundEffects';
 import { AudioButton } from './AudioButton';
 
 interface LearnViewProps {
@@ -50,6 +53,7 @@ export function LearnView({
 }: LearnViewProps) {
   const [selectedTipUnitId, setSelectedTipUnitId] = useState<string>('');
   const [base12Value, setBase12Value] = useState<number>(24);
+  const [activeSoundId, setActiveSoundId] = useState<string | null>(null);
 
   const dailyDone = learner.dailyQuizCompletedDate === todayKey;
   const levelInfo = getLevelInfo(learner.xp);
@@ -57,6 +61,39 @@ export function LearnView({
   const totalLessons = units.reduce((sum, u) => sum + u.lessonCount, 0);
   const completedCount = learner.completedLessons.length;
   const coursePct = totalLessons > 0 ? Math.min(100, Math.round((completedCount / totalLessons) * 100)) : 0;
+  const soundboardWords = (() => {
+    const preferredCats: Array<IgutaWord['category']> = [
+      'nature',
+      'numbers',
+      'people',
+      'body',
+      'animals',
+      'culture',
+    ];
+    const picked: IgutaWord[] = [];
+    const seen = new Set<string>();
+    const starterWater = allWords.find((w) => w.id === 'w-mmini');
+    if (starterWater) {
+      picked.push(starterWater);
+      seen.add(starterWater.id);
+    }
+    for (const cat of preferredCats) {
+      if (picked.length >= 6) break;
+      const match = allWords.find((w) => w.category === cat && !seen.has(w.id));
+      if (match) {
+        picked.push(match);
+        seen.add(match.id);
+      }
+    }
+    return picked.slice(0, 6);
+  })();
+
+  const handlePlaySoundboard = async (w: IgutaWord) => {
+    playSoundEffect('tap');
+    setActiveSoundId(w.id);
+    await playWordPronunciation(w);
+    window.setTimeout(() => setActiveSoundId((curr) => (curr === w.id ? null : curr)), 600);
+  };
 
   return (
     <div className="space-y-8">
@@ -97,8 +134,11 @@ export function LearnView({
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={onStartDailyQuiz}
-              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-[#C81E2B] border-b-4 border-[#9F1220] text-white font-semibold text-sm hover:bg-[#B01824] transition-all cursor-pointer active:translate-y-[1px] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              onClick={() => {
+                playSoundEffect('tap');
+                onStartDailyQuiz();
+              }}
+              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-[#C81E2B] border-b-4 border-[#9F1220] text-white font-semibold text-sm hover:bg-[#B01824] transition-all cursor-pointer active:translate-y-[1px] active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Zap className="w-4 h-4 fill-current" />
               {dailyDone ? 'Replay Daily Quiz' : 'Start Daily Quiz'}
@@ -174,6 +214,62 @@ export function LearnView({
           </div>
         </div>
       </section>
+
+      {/* Interactive Quick Iguta Soundboard */}
+      {soundboardWords.length > 0 && (
+        <section className="bg-white border border-[#D9E2DB] rounded-3xl p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#142119]">
+                Tap &amp; Hear Iguta
+              </h2>
+              <p className="text-xs text-[#4F6356]">
+                Instant voice pronunciation from the Anaguta wordlist — works offline on mobile and web.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                playSoundEffect('tap');
+                onNavigate('flashcards');
+              }}
+              className="text-xs font-semibold text-[#15803D] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Flashcards
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {soundboardWords.map((w) => {
+              const speaking = activeSoundId === w.id;
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => void handlePlaySoundboard(w)}
+                  className={`text-left rounded-2xl p-3 border-2 border-b-4 transition-all cursor-pointer active:translate-y-[1px] active:scale-[0.98] ${
+                    speaking
+                      ? 'bg-[#EBF5EE] border-[#15803D] border-b-[#14532D]'
+                      : 'bg-[#F6F8F6] border-[#D9E2DB] border-b-[#C4D0C7] hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-bold text-sm text-[#142119] truncate">{w.iguta}</span>
+                    <Volume2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        speaking ? 'text-[#C81E2B] animate-pulse' : 'text-[#15803D]'
+                      }`}
+                    />
+                  </div>
+                  <div className="text-xs text-[#4F6356] truncate mt-0.5">{w.english}</div>
+                  <div className="font-mono text-[10px] text-[#15803D] truncate mt-0.5">
+                    {w.phonetic}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Main Two-Column Learning Stage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -265,8 +361,11 @@ export function LearnView({
                           <button
                             key={key}
                             type="button"
-                            onClick={() => onStartLesson(unit, lessonNum)}
-                            className={`group flex items-center gap-3.5 px-4 py-3 rounded-2xl border transition-all cursor-pointer active:translate-y-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${
+                            onClick={() => {
+                              playSoundEffect('tap');
+                              onStartLesson(unit, lessonNum);
+                            }}
+                            className={`group flex items-center gap-3.5 px-4 py-3 rounded-2xl border transition-all cursor-pointer active:translate-y-[2px] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${
                               done
                                 ? 'bg-[#EBF5EE] border-[#15803D]/30 border-b-4 border-b-[#15803D] text-[#14532D]'
                                 : isGreen
@@ -454,6 +553,11 @@ export function LearnView({
                 </div>
               ))}
             </div>
+            {topLearners.length <= 1 && (
+              <p className="mt-3 text-xs text-[#4F6356] leading-relaxed">
+                Showing real cloud learners only. Sign in and finish a quiz to sync your rank live.
+              </p>
+            )}
           </section>
 
           {/* Five Clans Quick Reference */}
