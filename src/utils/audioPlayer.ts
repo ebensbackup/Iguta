@@ -455,10 +455,10 @@ export async function playWordPronunciation(
     await playBrowserSpeech(spokenText, slow);
     return { source: 'speech' };
   } catch {
-    // Fall through to tonal syllable synthesizer
+    // Fall through to tonal syllable synthesizer if speech fails entirely
   }
 
-  // 5. Guaranteed offline Web Audio syllabic tone-contour synthesizer
+  // 5. Guaranteed offline Web Audio syllabic tone-contour synthesizer (only if speech fails)
   try {
     await playPhoneticSynth(word.iguta, word.phonetic, slow);
     return {
