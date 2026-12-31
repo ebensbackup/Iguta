@@ -1,0 +1,6 @@
+{
+  "name": "Iguta Path",
+  "description": "Learn the Anaguta (Iguta) language of Jos, Plateau State, Nigeria through daily quizzes, streaks, audio dictionary, spaced-repetition flashcards, and leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

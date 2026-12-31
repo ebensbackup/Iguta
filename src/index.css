@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", "Noto Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans", ui-monospace, SFMono-Regular, monospace;
+
+  --color-iguta-green: #15803D;
+  --color-iguta-green-dark: #166534;
+  --color-iguta-green-deep: #14532D;
+  --color-iguta-green-soft: #EBF5EE;
+  --color-iguta-red: #C81E2B;
+  --color-iguta-red-dark: #9F1220;
+  --color-iguta-red-soft: #FDF2F3;
+  --color-iguta-canvas: #F6F8F6;
+  --color-iguta-ink: #142119;
+  --color-iguta-muted: #4F6356;
+  --color-iguta-border: #D9E2DB;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-iguta-canvas);
+    color: var(--color-iguta-ink);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 3px solid #15803D;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* 3D Flashcard Flip */
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transition-transform,
+  .transition-all,
+  .transition-colors {
+    transition-duration: 0.01ms !important;
+  }
+}

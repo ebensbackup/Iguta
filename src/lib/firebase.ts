@@ -1,0 +1,496 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { sanitizeDisplayName, type LearnerState, type RankedLearner } from '../utils/learningEngine';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+let connectionTested = false;
+export async function testConnection(): Promise<void> {
+  if (connectionTested) return;
+  connectionTested = true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutLearner(): Promise<void> {
+  await signOut(auth);
+}
+
+const AVATAR_COLORS: LearnerState['avatarColor'][] = [
+  'green',
+  'red',
+  'forest',
+  'crimson',
+  'emerald',
+];
+
+function pickAvatarColor(uid: string): LearnerState['avatarColor'] {
+  let sum = 0;
+  for (let i = 0; i < uid.length; i++) sum += uid.charCodeAt(i);
+  return AVATAR_COLORS[sum % AVATAR_COLORS.length];
+}
+
+function clampLearnerPayload(state: LearnerState) {
+  return {
+    displayName: sanitizeDisplayName(state.displayName),
+    avatarColor: AVATAR_COLORS.includes(state.avatarColor) ? state.avatarColor : 'green',
+    isPublic: Boolean(state.isPublic),
+    xp: Math.max(0, Math.min(1000000, Math.floor(state.xp))),
+    weeklyXp: Math.max(0, Math.min(1000000, Math.floor(state.weeklyXp))),
+    streak: Math.max(0, Math.min(3650, Math.floor(state.streak))),
+    longestStreak: Math.max(0, Math.min(3650, Math.floor(state.longestStreak))),
+    hearts: Math.max(0, Math.min(5, Math.floor(state.hearts))),
+    lastPracticeDate: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(state.lastPracticeDate)
+      ? state.lastPracticeDate
+      : '',
+    dailyQuizCompletedDate: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(state.dailyQuizCompletedDate)
+      ? state.dailyQuizCompletedDate
+      : '',
+    completedLessons: state.completedLessons.slice(0, 64).map((s) => s.slice(0, 64)),
+    masteredWordIds: state.masteredWordIds.slice(0, 650).map((s) => s.slice(0, 64)),
+  };
+}
+
+export async function syncPrivateProfile(user: User): Promise<void> {
+  if (!user.email || !user.emailVerified) return;
+  const path = `users/${user.uid}/private/profile`;
+  try {
+    const ref = doc(db, 'users', user.uid, 'private', 'profile');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: user.email.slice(0, 254),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (snap.data().email !== user.email) {
+      await updateDoc(ref, {
+        email: user.email.slice(0, 254),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadOrCreateLearnerProfile(
+  user: User,
+  guestSeed: LearnerState,
+): Promise<LearnerState> {
+  const path = `learners/${user.uid}`;
+  const ref = doc(db, 'learners', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const d = snap.data();
+      return {
+        uid: user.uid,
+        displayName: typeof d.displayName === 'string' ? d.displayName : sanitizeDisplayName(user.displayName || 'Learner'),
+        avatarColor: AVATAR_COLORS.includes(d.avatarColor) ? d.avatarColor : pickAvatarColor(user.uid),
+        isPublic: typeof d.isPublic === 'boolean' ? d.isPublic : true,
+        xp: typeof d.xp === 'number' ? d.xp : 0,
+        weeklyXp: typeof d.weeklyXp === 'number' ? d.weeklyXp : 0,
+        streak: typeof d.streak === 'number' ? d.streak : 0,
+        longestStreak: typeof d.longestStreak === 'number' ? d.longestStreak : 0,
+        hearts: typeof d.hearts === 'number' ? d.hearts : 5,
+        lastPracticeDate: typeof d.lastPracticeDate === 'string' ? d.lastPracticeDate : '',
+        dailyQuizCompletedDate: typeof d.dailyQuizCompletedDate === 'string' ? d.dailyQuizCompletedDate : '',
+        completedLessons: Array.isArray(d.completedLessons) ? d.completedLessons : [],
+        masteredWordIds: Array.isArray(d.masteredWordIds) ? d.masteredWordIds : [],
+      };
+    }
+
+    const merged: LearnerState = {
+      ...guestSeed,
+      uid: user.uid,
+      displayName: sanitizeDisplayName(user.displayName || guestSeed.displayName || 'Learner'),
+      avatarColor: pickAvatarColor(user.uid),
+      isPublic: true,
+    };
+    const payload = clampLearnerPayload(merged);
+    await setDoc(ref, {
+      uid: user.uid,
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return merged;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveLearnerProgress(state: LearnerState): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || uid !== state.uid) return;
+  const path = `learners/${uid}`;
+  try {
+    const payload = clampLearnerPayload(state);
+    await updateDoc(doc(db, 'learners', uid), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordQuizEntry(entry: {
+  mode: 'lesson' | 'daily_quiz' | 'flashcard_review';
+  unitId: string;
+  score: number;
+  total: number;
+  xpEarned: number;
+  dateKey: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = 'quizHistory';
+  try {
+    const safeUnit = entry.unitId.replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 64) || 'general';
+    const safeTotal = Math.max(1, Math.min(50, Math.floor(entry.total)));
+    const safeScore = Math.max(0, Math.min(safeTotal, Math.floor(entry.score)));
+    const safeXp = Math.max(0, Math.min(500, Math.floor(entry.xpEarned)));
+    await addDoc(collection(db, path), {
+      ownerId: uid,
+      mode: entry.mode,
+      unitId: safeUnit,
+      score: safeScore,
+      total: safeTotal,
+      xpEarned: safeXp,
+      dateKey: entry.dateKey,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchPublicLeaderboard(): Promise<Omit<RankedLearner, 'rank' | 'isCurrentUser'>[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = 'learners';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isPublic', '==', true),
+      orderBy('xp', 'desc'),
+      limit(30),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        uid: docSnap.id,
+        displayName: typeof d.displayName === 'string' ? d.displayName : 'Learner',
+        avatarColor: AVATAR_COLORS.includes(d.avatarColor) ? d.avatarColor : 'green',
+        xp: typeof d.xp === 'number' ? d.xp : 0,
+        weeklyXp: typeof d.weeklyXp === 'number' ? d.weeklyXp : 0,
+        streak: typeof d.streak === 'number' ? d.streak : 0,
+        clanNote: 'Cloud Learner',
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export const ADMIN_EMAIL = 'udaffoe@gmail.com';
+
+export function isAdminUser(user: User | null): boolean {
+  if (!user) return false;
+  return Boolean(user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
+}
+
+export interface CloudWordRecord {
+  wordId: string;
+  iguta: string;
+  english: string;
+  phonetic: string;
+  ipa: string;
+  category: 'people' | 'numbers' | 'body' | 'nature' | 'animals' | 'verbs' | 'culture';
+  partOfSpeech: string;
+  plural: string;
+  variant: string;
+  exampleNote: string;
+  culturalNote: string;
+  source: string;
+  createdBy: string;
+  isPublished: boolean;
+}
+
+export async function fetchPublishedCustomWords(includeDrafts = false): Promise<CloudWordRecord[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = 'customWords';
+  try {
+    const q = includeDrafts
+      ? query(collection(db, path), limit(100))
+      : query(collection(db, path), where('isPublished', '==', true), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        wordId: docSnap.id,
+        iguta: String(d.iguta || ''),
+        english: String(d.english || ''),
+        phonetic: String(d.phonetic || ''),
+        ipa: String(d.ipa || ''),
+        category: d.category || 'culture',
+        partOfSpeech: String(d.partOfSpeech || 'noun'),
+        plural: String(d.plural || ''),
+        variant: String(d.variant || ''),
+        exampleNote: String(d.exampleNote || ''),
+        culturalNote: String(d.culturalNote || ''),
+        source: String(d.source || 'Admin Entry'),
+        createdBy: String(d.createdBy || ''),
+        isPublished: Boolean(d.isPublished),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCloudWord(word: Omit<CloudWordRecord, 'createdBy'>): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `customWords/${word.wordId}`;
+  try {
+    await setDoc(doc(db, 'customWords', word.wordId), {
+      wordId: word.wordId,
+      iguta: word.iguta,
+      english: word.english,
+      phonetic: word.phonetic,
+      ipa: word.ipa,
+      category: word.category,
+      partOfSpeech: word.partOfSpeech,
+      plural: word.plural,
+      variant: word.variant,
+      exampleNote: word.exampleNote,
+      culturalNote: word.culturalNote,
+      source: word.source,
+      createdBy: uid,
+      isPublished: word.isPublished,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudWord(
+  wordId: string,
+  updates: Omit<CloudWordRecord, 'wordId' | 'createdBy'>,
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `customWords/${wordId}`;
+  try {
+    await updateDoc(doc(db, 'customWords', wordId), {
+      iguta: updates.iguta,
+      english: updates.english,
+      phonetic: updates.phonetic,
+      ipa: updates.ipa,
+      category: updates.category,
+      partOfSpeech: updates.partOfSpeech,
+      plural: updates.plural,
+      variant: updates.variant,
+      exampleNote: updates.exampleNote,
+      culturalNote: updates.culturalNote,
+      source: updates.source,
+      isPublished: updates.isPublished,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudWord(wordId: string): Promise<void> {
+  const { deleteDoc } = await import('firebase/firestore');
+  const path = `customWords/${wordId}`;
+  try {
+    await deleteDoc(doc(db, 'customWords', wordId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface CloudHistoryRecord {
+  entryId: string;
+  title: string;
+  era: string;
+  category: 'origins' | 'leadership' | 'language' | 'culture' | 'community';
+  summary: string;
+  source: string;
+  authorName: string;
+  ownerId: string;
+  isPublic: boolean;
+  createdAtMs: number;
+}
+
+export async function fetchHistoryEntries(): Promise<CloudHistoryRecord[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = 'historyEntries';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isPublic', '==', true),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      const ts = d.createdAt as { toMillis?: () => number } | undefined;
+      return {
+        entryId: docSnap.id,
+        title: String(d.title || ''),
+        era: String(d.era || ''),
+        category: d.category || 'community',
+        summary: String(d.summary || ''),
+        source: String(d.source || ''),
+        authorName: String(d.authorName || 'Community Member'),
+        ownerId: String(d.ownerId || ''),
+        isPublic: Boolean(d.isPublic),
+        createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCloudHistoryEntry(entry: {
+  entryId: string;
+  title: string;
+  era: string;
+  category: 'origins' | 'leadership' | 'language' | 'culture' | 'community';
+  summary: string;
+  source: string;
+  authorName: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `historyEntries/${entry.entryId}`;
+  try {
+    await setDoc(doc(db, 'historyEntries', entry.entryId), {
+      entryId: entry.entryId,
+      title: entry.title,
+      era: entry.era,
+      category: entry.category,
+      summary: entry.summary,
+      source: entry.source,
+      authorName: sanitizeDisplayName(entry.authorName),
+      ownerId: uid,
+      isPublic: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudHistoryEntry(entryId: string): Promise<void> {
+  const { deleteDoc } = await import('firebase/firestore');
+  const path = `historyEntries/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'historyEntries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
