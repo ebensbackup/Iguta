@@ -1,0 +1,57 @@
+name: Build Iguta Path Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Build Standalone Android & TV APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build bundled web assets
+        run: npm run build
+
+      - name: Generate and configure Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/configure-android-manifest.mjs
+          npx cap sync android
+
+      - name: Compile Android APK (Phone, Tablet & Android TV)
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug
+
+      - name: Upload downloadable IgutaPath.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: IgutaPath-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

@@ -7,25 +7,40 @@ import {
   buildDailyQuizQuestions,
   buildLeaderboard,
   buildLessonQuestions,
+  buildQuizQuestions,
   buildSentenceQuizQuestions,
   calculateUpdatedStreak,
   calculateXpReward,
   decomposeBase12,
   filterDictionaryWords,
   getLevelInfo,
+  isTypingAnswerCorrect,
+  normalizeIgutaForTyping,
 } from './learningEngine';
 
-test('anaguta database contains real unique entries across all units', () => {
-  assert.ok(IGUTA_WORDS.length >= 550, `Expected >= 550 words, got ${IGUTA_WORDS.length}`);
-  assert.equal(LEARNING_UNITS.length, 7);
+test('anaguta database maps 100% of documented 560+ words across expanded learning units', () => {
+  assert.ok(IGUTA_WORDS.length >= 560, `Expected >= 560 words, got ${IGUTA_WORDS.length}`);
+  assert.equal(LEARNING_UNITS.length, 17);
   const ids = new Set(IGUTA_WORDS.map((w) => w.id));
   assert.equal(ids.size, IGUTA_WORDS.length);
+
+  const coveredIds = new Set<string>();
+  let totalLessons = 0;
   for (const unit of LEARNING_UNITS) {
     assert.ok(unit.wordIds.length > 0, `Unit ${unit.id} has no wordIds`);
+    totalLessons += unit.lessonCount;
     for (const wordId of unit.wordIds) {
       assert.ok(ids.has(wordId), `Missing wordId ${wordId} referenced by ${unit.id}`);
+      coveredIds.add(wordId);
     }
   }
+  assert.equal(
+    coveredIds.size,
+    IGUTA_WORDS.length,
+    `Expected all ${IGUTA_WORDS.length} words in learning units, covered ${coveredIds.size}`,
+  );
+  assert.ok(totalLessons <= 120, `Total lessons (${totalLessons}) must fit within 120-entry limit`);
+
   assert.ok(ids.has('ado-a399-fingernail'));
   assert.ok(ids.has('ado-a400-pigeon'));
   assert.ok(ids.has('ado-b66-those'));
@@ -69,7 +84,17 @@ test('base-12 duodecimal converter matches documented MPI Iguta numerals', () =>
   assert.equal(decomposeBase12(100).igutaPhrase, 'àkùr ùrū nə̀ nàːnzī');
 });
 
-test('daily quiz generator is deterministic for a given date', () => {
+test('typing normalization handles Iguta tone marks, special vowels, and slash variants', () => {
+  assert.equal(normalizeIgutaForTyping('rūkūrə̀'), 'rukure');
+  assert.equal(normalizeIgutaForTyping('bɛ̀rɛ̀ŋ'), 'bereng');
+  assert.equal(normalizeIgutaForTyping('ʃùːbì'), 'shubi');
+  assert.equal(isTypingAnswerCorrect('mmini', { iguta: 'mmìnì' }), true);
+  assert.equal(isTypingAnswerCorrect('bereng', { iguta: 'bɛ̀rɛ̀ŋ' }), true);
+  assert.equal(isTypingAnswerCorrect('dinka', { iguta: 'dínkā / dínkà' }), true);
+  assert.equal(isTypingAnswerCorrect('wrongword', { iguta: 'mmìnì' }), false);
+});
+
+test('daily quiz generator is deterministic and includes match-pairs and typing questions', () => {
   const q1 = buildDailyQuizQuestions(IGUTA_WORDS, '2026-12-30');
   const q2 = buildDailyQuizQuestions(IGUTA_WORDS, '2026-12-30');
   const qNext = buildDailyQuizQuestions(IGUTA_WORDS, '2026-12-31');
@@ -82,22 +107,38 @@ test('daily quiz generator is deterministic for a given date', () => {
     q1.map((q) => q.word.id),
     qNext.map((q) => q.word.id),
   );
+  assert.ok(q1.some((q) => q.type === 'match-pairs'));
+  assert.ok(q1.some((q) => q.type === 'type-iguta'));
+
   for (const q of q1) {
-    assert.equal(q.options.length, 4);
-    assert.equal(q.options.filter((o) => o.isCorrect).length, 1);
+    if (q.type === 'match-pairs') {
+      assert.equal(q.pairs?.length, 4);
+      assert.equal(q.shuffledPairTargets?.length, 4);
+    } else if (q.type === 'type-iguta') {
+      assert.ok(q.word.iguta.length > 0);
+    } else {
+      assert.equal(q.options.length, 4);
+      assert.equal(q.options.filter((o) => o.isCorrect).length, 1);
+    }
   }
 });
 
-test('lesson builder creates valid multiple-choice questions for every unit and lesson', () => {
+test('lesson builder creates valid questions across every unit and lesson', () => {
   for (const unit of LEARNING_UNITS) {
     for (let lessonIdx = 1; lessonIdx <= unit.lessonCount; lessonIdx++) {
       const qs = buildLessonQuestions(unit, lessonIdx, IGUTA_WORDS);
       assert.ok(qs.length >= 4, `${unit.id} lesson ${lessonIdx} had too few questions`);
       for (const q of qs) {
-        assert.equal(q.options.filter((o) => o.isCorrect).length, 1);
+        if (q.type === 'match-pairs') {
+          assert.ok((q.pairs?.length || 0) >= 3);
+        } else if (q.type !== 'type-iguta') {
+          assert.equal(q.options.filter((o) => o.isCorrect).length, 1);
+        }
       }
     }
   }
+  const explicitMatch = buildQuizQuestions(IGUTA_WORDS.slice(0, 6), IGUTA_WORDS, 'seed-check', 6);
+  assert.equal(explicitMatch[3].type, 'match-pairs');
 });
 
 test('XP rewards, levels, flashcards, dictionary filtering, and leaderboard sorting', () => {

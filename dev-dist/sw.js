@@ -69,6 +69,7 @@ if (!self.define) {
 }
 define(['./workbox-cc1d1889'], (function (workbox) { 'use strict';
 
+  importScripts("/sw-notifications.js");
   self.skipWaiting();
   workbox.clientsClaim();
   /**
@@ -81,12 +82,12 @@ define(['./workbox-cc1d1889'], (function (workbox) { 'use strict';
     "revision": "3ca0b8505b4bec776b69afdba2768812"
   }, {
     "url": "index.html",
-    "revision": "0.l25k0b1cvn8"
+    "revision": "0.14gpushe28g"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/__/]
+    denylist: [/^\/api\//, /^\/__/, /^\/\.well-known\//]
   }));
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "google-fonts-cache",

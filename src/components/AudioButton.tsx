@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Volume2, Loader2, Turtle } from 'lucide-react';
+import { Volume2, Loader2, Turtle, Mic } from 'lucide-react';
 import type { IgutaWord } from '../data/anagutaDatabase';
-import { playWordPronunciation } from '../utils/audioPlayer';
+import { hasRecordedVoiceClip, playWordPronunciation } from '../utils/audioPlayer';
 
 interface AudioButtonProps {
   word: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic'>;
@@ -19,6 +19,7 @@ export function AudioButton({
   onFallbackNote,
 }: AudioButtonProps) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'playing'>('idle');
+  const isElderVoice = !slow && hasRecordedVoiceClip(word.id);
 
   const handlePlay = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -48,19 +49,24 @@ export function AudioButton({
 
   const aria = slow
     ? `Play slow pronunciation of ${word.iguta}`
-    : `Play pronunciation of ${word.iguta}`;
+    : isElderVoice
+      ? `Play elder voice recording of ${word.iguta}`
+      : `Play pronunciation of ${word.iguta}`;
 
   return (
     <button
       type="button"
       onClick={handlePlay}
       aria-label={aria}
+      title={isElderVoice ? 'Native voice recording available' : undefined}
       className={`inline-flex items-center justify-center font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-2 ${sizeClass} ${toneClass}`}
     >
       {status === 'loading' ? (
         <Loader2 className={size === 'lg' ? 'w-4 h-4 animate-spin' : 'w-3.5 h-3.5 animate-spin'} />
       ) : slow ? (
         <Turtle className={size === 'lg' ? 'w-4 h-4 text-[#C81E2B]' : 'w-3.5 h-3.5 text-[#C81E2B]'} />
+      ) : isElderVoice ? (
+        <Mic className={size === 'lg' ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
       ) : (
         <Volume2 className={size === 'lg' ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
       )}

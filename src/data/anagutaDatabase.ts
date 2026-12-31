@@ -1439,7 +1439,7 @@ const CORE_IGUTA_WORDS: IgutaWord[] = [
 
 export const IGUTA_WORDS: IgutaWord[] = [...CORE_IGUTA_WORDS, ...ADO_2017_WORDS];
 
-export const LEARNING_UNITS: LearningUnit[] = [
+const CORE_LEARNING_UNITS: LearningUnit[] = [
   {
     id: 'unit-1',
     order: 1,
@@ -1646,6 +1646,150 @@ export const LEARNING_UNITS: LearningUnit[] = [
     tipBody: 'Iguta is head-first: adjectives and demonstratives follow the noun they describe, e.g. mmàru ngùbú ("plate black") and tíraì tinjí ("houses those").',
   },
 ];
+
+function buildExpandedUnits(): LearningUnit[] {
+  const assignedIds = new Set(CORE_LEARNING_UNITS.flatMap((u) => u.wordIds));
+  const remaining = IGUTA_WORDS.filter((w) => !assignedIds.has(w.id));
+
+  const byCat = (cat: WordCategory) =>
+    remaining
+      .filter((w) => w.category === cat)
+      .sort((a, b) => a.english.localeCompare(b.english))
+      .map((w) => w.id);
+
+  const numbersAndCulture = [...byCat('numbers'), ...byCat('culture')];
+  const peopleIds = byCat('people');
+  const bodyIds = byCat('body');
+  const animalIds = byCat('animals');
+  const natureIds = byCat('nature');
+  const verbIds = byCat('verbs');
+
+  const nChunk = Math.ceil(natureIds.length / 3);
+  const vChunk = Math.ceil(verbIds.length / 3);
+
+  const defs: Omit<LearningUnit, 'order'>[] = [
+    {
+      id: 'unit-8',
+      title: 'Quantities & Cultural Lexicon',
+      subtitle: 'Andirgiza dialect numerals and heritage terms from Ado (2017)',
+      category: 'culture',
+      accent: 'red',
+      wordIds: numbersAndCulture,
+      lessonCount: Math.max(2, Math.min(4, Math.ceil(numbersAndCulture.length / 6))),
+      tipTitle: 'Dialect Variants Across Clans',
+      tipBody: 'Ado & Bidin (2017) document subtle pronunciation variants between Andirgiza, Anabor, Andigong, and Targwong clans.',
+    },
+    {
+      id: 'unit-9',
+      title: 'Kinship, Community & Roles',
+      subtitle: 'Family, elders, companions, and everyday people vocabulary',
+      category: 'people',
+      accent: 'green',
+      wordIds: peopleIds,
+      lessonCount: Math.max(3, Math.min(5, Math.ceil(peopleIds.length / 8))),
+      tipTitle: 'Animate Noun Prefixes',
+      tipBody: 'Many Iguta person nouns begin with u- / un- in the singular and shift prefixes or add -nzí / a- forms in the plural.',
+    },
+    {
+      id: 'unit-10',
+      title: 'Full Anatomy & Health',
+      subtitle: 'Complete Ado (2017) body-part and sense lexicon',
+      category: 'body',
+      accent: 'red',
+      wordIds: bodyIds,
+      lessonCount: Math.max(4, Math.min(6, Math.ceil(bodyIds.length / 10))),
+      tipTitle: 'Singular & Plural Body Pairs',
+      tipBody: 'Open any word in the Dictionary to inspect its recorded plural form, such as àsóng → mùsóng (belly → bellies).',
+    },
+    {
+      id: 'unit-11',
+      title: 'Highland Wildlife & Livestock',
+      subtitle: 'Birds, insects, herds, fish, and creatures of Plateau State',
+      category: 'animals',
+      accent: 'green',
+      wordIds: animalIds,
+      lessonCount: Math.max(4, Math.min(5, Math.ceil(animalIds.length / 10))),
+      tipTitle: 'Animal Class Agreements',
+      tipBody: 'Watch how animal nouns pair with numerals and descriptors when forming phrases in Unit 7.',
+    },
+    {
+      id: 'unit-12',
+      title: 'Earth, Sky & Harvest (Part 1)',
+      subtitle: 'Natural elements, plants, crops, and landscape nouns',
+      category: 'nature',
+      accent: 'red',
+      wordIds: natureIds.slice(0, nChunk),
+      lessonCount: 5,
+      tipTitle: 'Nature Vocabulary in Farming',
+      tipBody: 'Farming, weather, and terrain terms connect closely to the sentences inside Dictionary → Sentences.',
+    },
+    {
+      id: 'unit-13',
+      title: 'Home, Tools & Elements (Part 2)',
+      subtitle: 'Household objects, paths, weather, and materials',
+      category: 'nature',
+      accent: 'green',
+      wordIds: natureIds.slice(nChunk, nChunk * 2),
+      lessonCount: 5,
+      tipTitle: 'Household Noun Classes',
+      tipBody: 'Many household tools and containers take ri-/ti- or u-/tu- singular-plural alternations.',
+    },
+    {
+      id: 'unit-14',
+      title: 'Water, Trees & Terrain (Part 3)',
+      subtitle: 'Rivers, woods, seasons, and highland environment',
+      category: 'nature',
+      accent: 'red',
+      wordIds: natureIds.slice(nChunk * 2),
+      lessonCount: 5,
+      tipTitle: 'Tone Marks Carry Meaning',
+      tipBody: 'High (á) and low (à) tone accents distinguish closely spelled nouns — listen to Normal and Slow audio to train your ear.',
+    },
+    {
+      id: 'unit-15',
+      title: 'Everyday Actions (Part 1)',
+      subtitle: 'Core verbs, descriptions, and daily routines',
+      category: 'verbs',
+      accent: 'green',
+      wordIds: verbIds.slice(0, vChunk),
+      lessonCount: 5,
+      tipTitle: 'Verb Stems & Modifiers',
+      tipBody: 'Notice how verbs combine with pronouns like em (I), au (you), and tu (we) in full Iguta sentences.',
+    },
+    {
+      id: 'unit-16',
+      title: 'Motion, Craft & Speech (Part 2)',
+      subtitle: 'Movement, work, sensory verbs, and qualities',
+      category: 'verbs',
+      accent: 'red',
+      wordIds: verbIds.slice(vChunk, vChunk * 2),
+      lessonCount: 5,
+      tipTitle: 'Active Recall Through Typing',
+      tipBody: 'Practice typing Iguta answers without fear — accent marks are optional while you learn, and you can tap character keys too.',
+    },
+    {
+      id: 'unit-17',
+      title: 'Thought, Time & Connectives (Part 3)',
+      subtitle: 'Prepositions, conjunctions, adverbs, and remaining lexicon',
+      category: 'verbs',
+      accent: 'green',
+      wordIds: verbIds.slice(vChunk * 2),
+      lessonCount: 5,
+      tipTitle: 'All 560 Words Connected',
+      tipBody: 'Finishing Unit 17 completes every documented word currently archived in Iguta Path.',
+    },
+  ];
+
+  const expanded: LearningUnit[] = [];
+  let order = CORE_LEARNING_UNITS.length + 1;
+  for (const def of defs) {
+    if (def.wordIds.length === 0) continue;
+    expanded.push({ ...def, order: order++ });
+  }
+  return [...CORE_LEARNING_UNITS, ...expanded];
+}
+
+export const LEARNING_UNITS: LearningUnit[] = buildExpandedUnits();
 
 export const ANAGUTA_CLANS = [
   { name: 'Andirgiza', alt: 'Rigiza', note: 'Standard dialect featured in Ado (2017) noun morphology study.' },

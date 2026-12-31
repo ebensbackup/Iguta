@@ -21,7 +21,11 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'udaffoe@gmail.com'
+        request.auth.token.email in [
+          'udaffoe@gmail.com',
+          'ebensbackup@gmail.com',
+          'ebenezerezekiel247@gmail.com'
+        ]
         || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -104,7 +108,7 @@ service cloud.firestore {
         && data.hearts is number && data.hearts >= 0 && data.hearts <= 5
         && isDateKeyOrEmpty(data.lastPracticeDate)
         && isDateKeyOrEmpty(data.dailyQuizCompletedDate)
-        && isValidStringList(data.completedLessons, 64)
+        && isValidStringList(data.completedLessons, 120)
         && isValidStringList(data.masteredWordIds, 650)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -260,6 +264,104 @@ service cloud.firestore {
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 48
         && data.ownerId is string && isValidId(data.ownerId)
         && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Blueprint validator: CustomSentence (admin-managed sentences & phrases)
+    function isValidCustomSentence(data) {
+      return data.keys().hasAll([
+          'sentenceId',
+          'iguta',
+          'english',
+          'phonetic',
+          'category',
+          'kind',
+          'note',
+          'keyWords',
+          'source',
+          'createdBy',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sentenceId',
+          'iguta',
+          'english',
+          'phonetic',
+          'category',
+          'kind',
+          'note',
+          'keyWords',
+          'source',
+          'createdBy',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.sentenceId is string
+        && data.sentenceId.size() >= 1 && data.sentenceId.size() <= 64
+        && data.sentenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.iguta is string && data.iguta.size() >= 1 && data.iguta.size() <= 200
+        && data.english is string && data.english.size() >= 1 && data.english.size() <= 240
+        && data.phonetic is string && data.phonetic.size() >= 1 && data.phonetic.size() <= 240
+        && data.category is string
+        && data.category in ['everyday', 'family', 'home', 'body', 'culture']
+        && data.kind is string
+        && data.kind in ['sentence', 'phrase', 'song']
+        && data.note is string && data.note.size() <= 320
+        && isValidStringList(data.keyWords, 12)
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 120
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Blueprint validator: VoiceClip (admin-recorded native audio clips)
+    function isValidVoiceClip(data) {
+      return data.keys().hasAll([
+          'clipId',
+          'targetId',
+          'targetType',
+          'mimeType',
+          'audioDataUrl',
+          'durationMs',
+          'recordedBy',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clipId',
+          'targetId',
+          'targetType',
+          'mimeType',
+          'audioDataUrl',
+          'durationMs',
+          'recordedBy',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.clipId is string
+        && data.clipId.size() >= 1 && data.clipId.size() <= 64
+        && data.clipId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.targetId is string
+        && data.targetId.size() >= 1 && data.targetId.size() <= 64
+        && data.targetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.targetType is string
+        && data.targetType in ['word', 'sentence']
+        && data.mimeType is string
+        && data.mimeType.size() >= 9 && data.mimeType.size() <= 48
+        && data.mimeType.matches('^audio/(webm|mp4|ogg)(;codecs=[a-zA-Z0-9]+)?$')
+        && data.audioDataUrl is string
+        && data.audioDataUrl.size() >= 32 && data.audioDataUrl.size() <= 160000
+        && data.audioDataUrl.matches('^data:audio/(webm|mp4|ogg)(;codecs=[a-zA-Z0-9]+)?;base64,[A-Za-z0-9+/=]+$')
+        && data.durationMs is number && data.durationMs >= 200 && data.durationMs <= 15000
+        && data.recordedBy is string && isValidId(data.recordedBy)
+        && data.isPublished is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -423,6 +525,83 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidId(wordId);
+    }
+
+    // Admin-managed custom Iguta sentences & phrases
+    match /customSentences/{sentenceId} {
+      allow get: if isSignedIn()
+        && isValidId(sentenceId)
+        && (existing().isPublished == true || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().isPublished == true || isAdmin());
+
+      allow create: if isAdmin()
+        && isValidId(sentenceId)
+        && isValidCustomSentence(incoming())
+        && incoming().sentenceId == sentenceId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(sentenceId)
+        && isValidCustomSentence(incoming())
+        && incoming().sentenceId == existing().sentenceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'iguta',
+          'english',
+          'phonetic',
+          'category',
+          'kind',
+          'note',
+          'keyWords',
+          'source',
+          'isPublished',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(sentenceId);
+    }
+
+    // Admin-recorded native pronunciation audio clips
+    match /voiceClips/{clipId} {
+      allow get: if isSignedIn()
+        && isValidId(clipId)
+        && (existing().isPublished == true || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().isPublished == true || isAdmin());
+
+      allow create: if isAdmin()
+        && isValidId(clipId)
+        && isValidVoiceClip(incoming())
+        && incoming().clipId == clipId
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(clipId)
+        && isValidVoiceClip(incoming())
+        && incoming().clipId == existing().clipId
+        && incoming().targetId == existing().targetId
+        && incoming().targetType == existing().targetType
+        && incoming().recordedBy == existing().recordedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mimeType',
+          'audioDataUrl',
+          'durationMs',
+          'isPublished',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(clipId);
     }
 
     // Community & curated Anaguta history timeline

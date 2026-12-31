@@ -10,6 +10,7 @@ import { filterDictionaryWords } from '../utils/learningEngine';
 import type { IgutaSentence } from '../data/igutaSentences';
 import { AudioButton } from './AudioButton';
 import { SentencesView } from './SentencesView';
+import { OfflineAudioPackCard } from './OfflineAudioPackCard';
 
 interface DictionaryViewProps {
   words: IgutaWord[];
@@ -20,6 +21,7 @@ interface DictionaryViewProps {
   onToggleMastered: (wordId: string) => void;
   customWordIds: Set<string>;
   onStartSentenceQuiz: (sentences: IgutaSentence[]) => void;
+  onSyncDeviceCache?: () => Promise<void>;
 }
 
 const CATEGORIES: (WordCategory | 'all')[] = [
@@ -44,6 +46,7 @@ export function DictionaryView({
   onToggleMastered,
   customWordIds,
   onStartSentenceQuiz,
+  onSyncDeviceCache,
 }: DictionaryViewProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<WordCategory | 'all'>('all');
@@ -125,6 +128,8 @@ export function DictionaryView({
         />
       ) : (
         <>
+          <OfflineAudioPackCard words={words} onSyncDeviceCache={onSyncDeviceCache} />
+
           {/* Search & Category Controls */}
           <div className="bg-white border border-[#D9E2DB] rounded-3xl p-4 sm:p-5 space-y-4">
         <div className="relative">

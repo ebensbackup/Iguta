@@ -22,8 +22,12 @@ export default defineConfig(() => {
           theme_color: '#15803D',
           background_color: '#F6F8F6',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          launch_handler: {
+            client_mode: 'focus-existing',
+          },
           orientation: 'any',
-          start_url: '/',
+          start_url: '/?tab=learn',
           scope: '/',
           categories: ['education', 'books'],
           icons: [
@@ -65,8 +69,9 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          importScripts: ['/sw-notifications.js'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/__/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__/, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

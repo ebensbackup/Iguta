@@ -1,9 +1,14 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -121,9 +126,81 @@ export async function testConnection(): Promise<void> {
   }
 }
 
+export function formatAuthError(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+
+  if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+    return 'Email/Password sign-up is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password). Use Google Sign-In or enable Email/Password in Firebase Console.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Try signing in instead.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email or password. Please check your details or reset your password.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password should be at least 6 characters long.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a moment before trying again.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return 'Google sign-in popup is restricted inside standalone mobile APKs. Please use Email & Password above to create an account or sign in cleanly inside the app.';
+  }
+  return msg || 'Authentication failed. Please try again.';
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function signUpWithEmail(
+  displayName: string,
+  email: string,
+  password: string,
+): Promise<{ user: User; verificationSent: boolean }> {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = sanitizeDisplayName(displayName);
+  await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+  let verificationSent = false;
+  try {
+    await sendEmailVerification(cred.user);
+    verificationSent = true;
+  } catch {
+    verificationSent = false;
+  }
+  return { user: cred.user, verificationSent };
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function resendVerificationEmail(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function refreshCurrentUser(): Promise<User | null> {
+  const current = auth.currentUser;
+  if (!current) return null;
+  await current.reload();
+  return auth.currentUser;
 }
 
 export async function signOutLearner(): Promise<void> {
@@ -160,7 +237,7 @@ function clampLearnerPayload(state: LearnerState) {
     dailyQuizCompletedDate: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(state.dailyQuizCompletedDate)
       ? state.dailyQuizCompletedDate
       : '',
-    completedLessons: state.completedLessons.slice(0, 64).map((s) => s.slice(0, 64)),
+    completedLessons: state.completedLessons.slice(0, 120).map((s) => s.slice(0, 64)),
     masteredWordIds: state.masteredWordIds.slice(0, 650).map((s) => s.slice(0, 64)),
   };
 }
@@ -223,6 +300,9 @@ export async function loadOrCreateLearnerProfile(
       avatarColor: pickAvatarColor(user.uid),
       isPublic: true,
     };
+    if (!user.emailVerified) {
+      return merged;
+    }
     const payload = clampLearnerPayload(merged);
     await setDoc(ref, {
       uid: user.uid,
@@ -237,8 +317,9 @@ export async function loadOrCreateLearnerProfile(
 }
 
 export async function saveLearnerProgress(state: LearnerState): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || uid !== state.uid) return;
+  const current = auth.currentUser;
+  const uid = current?.uid;
+  if (!uid || uid !== state.uid || !current?.emailVerified) return;
   const path = `learners/${uid}`;
   try {
     const payload = clampLearnerPayload(state);
@@ -259,8 +340,9 @@ export async function recordQuizEntry(entry: {
   xpEarned: number;
   dateKey: string;
 }): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) return;
+  const current = auth.currentUser;
+  const uid = current?.uid;
+  if (!uid || !current?.emailVerified) return;
   const path = 'quizHistory';
   try {
     const safeUnit = entry.unitId.replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 64) || 'general';
@@ -312,10 +394,15 @@ export async function fetchPublicLeaderboard(): Promise<Omit<RankedLearner, 'ran
 }
 
 export const ADMIN_EMAIL = 'udaffoe@gmail.com';
+export const ADMIN_EMAILS = [
+  'udaffoe@gmail.com',
+  'ebensbackup@gmail.com',
+  'ebenezerezekiel247@gmail.com',
+] as const;
 
 export function isAdminUser(user: User | null): boolean {
-  if (!user) return false;
-  return Boolean(user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL);
+  if (!user || !user.emailVerified || !user.email) return false;
+  return (ADMIN_EMAILS as readonly string[]).includes(user.email.trim().toLowerCase());
 }
 
 export interface CloudWordRecord {
@@ -429,6 +516,196 @@ export async function deleteCloudWord(wordId: string): Promise<void> {
   const path = `customWords/${wordId}`;
   try {
     await deleteDoc(doc(db, 'customWords', wordId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface CloudSentenceRecord {
+  sentenceId: string;
+  iguta: string;
+  english: string;
+  phonetic: string;
+  category: 'everyday' | 'family' | 'home' | 'body' | 'culture';
+  kind: 'sentence' | 'phrase' | 'song';
+  note: string;
+  keyWords: string[];
+  source: string;
+  createdBy: string;
+  isPublished: boolean;
+}
+
+export async function fetchCustomSentences(includeDrafts = false): Promise<CloudSentenceRecord[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = 'customSentences';
+  try {
+    const q = includeDrafts
+      ? query(collection(db, path), limit(150))
+      : query(collection(db, path), where('isPublished', '==', true), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        sentenceId: docSnap.id,
+        iguta: String(d.iguta || ''),
+        english: String(d.english || ''),
+        phonetic: String(d.phonetic || ''),
+        category: d.category || 'everyday',
+        kind: d.kind || 'sentence',
+        note: String(d.note || ''),
+        keyWords: Array.isArray(d.keyWords) ? d.keyWords.map(String).slice(0, 12) : [],
+        source: String(d.source || 'Admin Entry'),
+        createdBy: String(d.createdBy || ''),
+        isPublished: Boolean(d.isPublished),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCloudSentence(
+  sentence: Omit<CloudSentenceRecord, 'createdBy'>,
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `customSentences/${sentence.sentenceId}`;
+  try {
+    await setDoc(doc(db, 'customSentences', sentence.sentenceId), {
+      sentenceId: sentence.sentenceId,
+      iguta: sentence.iguta,
+      english: sentence.english,
+      phonetic: sentence.phonetic,
+      category: sentence.category,
+      kind: sentence.kind,
+      note: sentence.note,
+      keyWords: sentence.keyWords.slice(0, 12),
+      source: sentence.source,
+      createdBy: uid,
+      isPublished: sentence.isPublished,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudSentence(
+  sentenceId: string,
+  updates: Omit<CloudSentenceRecord, 'sentenceId' | 'createdBy'>,
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `customSentences/${sentenceId}`;
+  try {
+    await updateDoc(doc(db, 'customSentences', sentenceId), {
+      iguta: updates.iguta,
+      english: updates.english,
+      phonetic: updates.phonetic,
+      category: updates.category,
+      kind: updates.kind,
+      note: updates.note,
+      keyWords: updates.keyWords.slice(0, 12),
+      source: updates.source,
+      isPublished: updates.isPublished,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudSentence(sentenceId: string): Promise<void> {
+  const { deleteDoc } = await import('firebase/firestore');
+  const path = `customSentences/${sentenceId}`;
+  try {
+    await deleteDoc(doc(db, 'customSentences', sentenceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface CloudVoiceClipRecord {
+  clipId: string;
+  targetId: string;
+  targetType: 'word' | 'sentence';
+  mimeType: string;
+  audioDataUrl: string;
+  durationMs: number;
+  recordedBy: string;
+  isPublished: boolean;
+}
+
+export async function fetchVoiceClips(includeDrafts = false): Promise<CloudVoiceClipRecord[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+  const path = 'voiceClips';
+  try {
+    const q = includeDrafts
+      ? query(collection(db, path), limit(250))
+      : query(collection(db, path), where('isPublished', '==', true), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        clipId: docSnap.id,
+        targetId: String(d.targetId || docSnap.id),
+        targetType: d.targetType === 'sentence' ? 'sentence' : 'word',
+        mimeType: String(d.mimeType || 'audio/webm'),
+        audioDataUrl: String(d.audioDataUrl || ''),
+        durationMs: typeof d.durationMs === 'number' ? d.durationMs : 1000,
+        recordedBy: String(d.recordedBy || ''),
+        isPublished: Boolean(d.isPublished),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudVoiceClip(
+  clip: Omit<CloudVoiceClipRecord, 'recordedBy'>,
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const path = `voiceClips/${clip.clipId}`;
+  const ref = doc(db, 'voiceClips', clip.clipId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        mimeType: clip.mimeType,
+        audioDataUrl: clip.audioDataUrl,
+        durationMs: clip.durationMs,
+        isPublished: clip.isPublished,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        clipId: clip.clipId,
+        targetId: clip.targetId,
+        targetType: clip.targetType,
+        mimeType: clip.mimeType,
+        audioDataUrl: clip.audioDataUrl,
+        durationMs: clip.durationMs,
+        recordedBy: uid,
+        isPublished: clip.isPublished,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudVoiceClip(clipId: string): Promise<void> {
+  const { deleteDoc } = await import('firebase/firestore');
+  const path = `voiceClips/${clipId}`;
+  try {
+    await deleteDoc(doc(db, 'voiceClips', clipId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

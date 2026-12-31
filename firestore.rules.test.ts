@@ -23,3 +23,22 @@ test('rules enforce PII isolation, verified writes, strict keys, and ID guards',
   assert.doesNotMatch(rules, /allow read:\s*if true;/);
   assert.doesNotMatch(rules, /allow write:\s*if true;/);
 });
+
+test('rules validate customSentences and voiceClips with size and admin guards', () => {
+  assert.match(rules, /match \/customSentences\/\{sentenceId\}/);
+  assert.match(rules, /function isValidCustomSentence\(data\)/);
+  assert.match(rules, /match \/voiceClips\/\{clipId\}/);
+  assert.match(rules, /function isValidVoiceClip\(data\)/);
+  assert.match(rules, /data\.audioDataUrl\.size\(\) <= 160000/);
+  assert.match(rules, /isValidStringList\(data\.completedLessons, 120\)/);
+});
+
+test('rules require verified email for all configured admin emails', () => {
+  const prodRules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.equal(prodRules, rules);
+  assert.match(rules, /function isAdmin\(\)\s*\{\s*return isVerified\(\)/);
+  assert.match(rules, /'udaffoe@gmail\.com'/);
+  assert.match(rules, /'ebensbackup@gmail\.com'/);
+  assert.match(rules, /'ebenezerezekiel247@gmail\.com'/);
+});
+

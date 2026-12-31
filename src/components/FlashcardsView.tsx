@@ -81,6 +81,16 @@ export function FlashcardsView({
       if (e.key === ' ') {
         e.preventDefault();
         setFlipped((f) => !f);
+      } else if (e.key === 'ArrowRight' && deckWords.length > 0) {
+        e.preventDefault();
+        setFlipped(false);
+        setFallbackNote(null);
+        setCursor((c) => (c + 1) % deckWords.length);
+      } else if (e.key === 'ArrowLeft' && deckWords.length > 0) {
+        e.preventDefault();
+        setFlipped(false);
+        setFallbackNote(null);
+        setCursor((c) => (c - 1 + deckWords.length) % deckWords.length);
       } else if (flipped && e.key === '1') {
         handleRate('again');
       } else if (flipped && e.key === '2') {

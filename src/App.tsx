@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  Bell,
   BookOpen,
   History,
   Layers,
   LogIn,
   LogOut,
+  MailCheck,
   Map as MapIcon,
+  RefreshCw,
   ShieldCheck,
   Trophy,
 } from 'lucide-react';
@@ -26,21 +29,31 @@ import { IGUTA_SENTENCES, type IgutaSentence } from './data/igutaSentences';
 import {
   auth,
   createCloudHistoryEntry,
+  createCloudSentence,
   createCloudWord,
   deleteCloudHistoryEntry,
+  deleteCloudSentence,
+  deleteCloudVoiceClip,
   deleteCloudWord,
+  fetchCustomSentences,
   fetchHistoryEntries,
   fetchPublishedCustomWords,
   fetchPublicLeaderboard,
+  fetchVoiceClips,
   isAdminUser,
   loadOrCreateLearnerProfile,
   recordQuizEntry,
+  refreshCurrentUser,
+  resendVerificationEmail,
+  saveCloudVoiceClip,
   saveLearnerProgress,
-  signInWithGoogle,
   signOutLearner,
   syncPrivateProfile,
   testConnection,
+  updateCloudSentence,
   updateCloudWord,
+  type CloudSentenceRecord,
+  type CloudVoiceClipRecord,
   type CloudWordRecord,
 } from './lib/firebase';
 import {
@@ -58,16 +71,26 @@ import {
   type RankedLearner,
   type ReviewRating,
 } from './utils/learningEngine';
+import { setRecordedVoiceClips } from './utils/audioPlayer';
+import {
+  maybeTriggerDailyReminder,
+  readReminderPreferences,
+  syncNativeDailyNotificationSchedule,
+  writeReminderPreferences,
+  type ReminderPreferences,
+} from './utils/notifications';
 import { slugifyRecordId } from './utils/wordValidator';
+import { hydrateAllCachedData, writeCachedData } from './utils/deviceCache';
 import { LearnView } from './components/LearnView';
 import { QuizRunner } from './components/QuizRunner';
 import { FlashcardsView } from './components/FlashcardsView';
 import { DictionaryView } from './components/DictionaryView';
 import { LeaderboardView } from './components/LeaderboardView';
 import { HistoryView } from './components/HistoryView';
-import { AdminDashboardView } from './components/AdminDashboardView';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { AdminDashboardView, type VoiceClipEntry } from './components/AdminDashboardView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AuthModal } from './components/AuthModal';
+import { NotificationsModal } from './components/NotificationsModal';
 
 type TabKey = 'learn' | 'flashcards' | 'dictionary' | 'history' | 'leaderboard' | 'admin';
 
@@ -88,6 +111,8 @@ function getInitialTab(): TabKey {
 
 const STORAGE_LEARNER = 'iguta_path_learner_v1';
 const STORAGE_WORDS = 'iguta_path_custom_words_v1';
+const STORAGE_SENTENCES = 'iguta_path_custom_sentences_v1';
+const STORAGE_VOICE_CLIPS = 'iguta_path_voice_clips_v1';
 const STORAGE_HISTORY = 'iguta_path_history_v1';
 
 const DEFAULT_LEARNER: LearnerState = {
@@ -142,6 +167,30 @@ function cloudWordToIgutaWord(cw: CloudWordRecord): IgutaWord {
   };
 }
 
+function cloudSentenceToIgutaSentence(cs: CloudSentenceRecord): IgutaSentence {
+  return {
+    id: cs.sentenceId,
+    iguta: cs.iguta,
+    english: cs.english,
+    phonetic: cs.phonetic,
+    category: cs.category,
+    kind: cs.kind,
+    note: cs.note || undefined,
+    keyWords: cs.keyWords.length > 0 ? cs.keyWords : undefined,
+    source: cs.source,
+  };
+}
+
+function cloudClipToEntry(cv: CloudVoiceClipRecord): VoiceClipEntry {
+  return {
+    targetId: cv.targetId,
+    targetType: cv.targetType,
+    mimeType: cv.mimeType,
+    audioDataUrl: cv.audioDataUrl,
+    durationMs: cv.durationMs,
+  };
+}
+
 interface ActiveQuizSession {
   title: string;
   mode: 'lesson' | 'daily_quiz';
@@ -156,6 +205,11 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signup' | 'signin'>('signup');
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [verifyingBusy, setVerifyingBusy] = useState(false);
 
   const [learner, setLearner] = useState<LearnerState>(() =>
     readStorage<LearnerState>(STORAGE_LEARNER, DEFAULT_LEARNER),
@@ -164,6 +218,14 @@ export default function App() {
     readStorage<IgutaWord[]>(STORAGE_WORDS, []),
   );
   const [cloudWords, setCloudWords] = useState<IgutaWord[]>([]);
+  const [localSentences, setLocalSentences] = useState<IgutaSentence[]>(() =>
+    readStorage<IgutaSentence[]>(STORAGE_SENTENCES, []),
+  );
+  const [cloudSentences, setCloudSentences] = useState<IgutaSentence[]>([]);
+  const [localVoiceClips, setLocalVoiceClips] = useState<Record<string, VoiceClipEntry>>(() =>
+    readStorage<Record<string, VoiceClipEntry>>(STORAGE_VOICE_CLIPS, {}),
+  );
+  const [cloudVoiceClips, setCloudVoiceClips] = useState<Record<string, VoiceClipEntry>>({});
   const [localHistory, setLocalHistory] = useState<HistoryItem[]>(() =>
     readStorage<HistoryItem[]>(STORAGE_HISTORY, []),
   );
@@ -171,28 +233,191 @@ export default function App() {
   const [cloudLeaderboard, setCloudLeaderboard] = useState<
     Omit<RankedLearner, 'rank' | 'isCurrentUser'>[]
   >([]);
+  const [reminderPrefs, setReminderPrefs] = useState<ReminderPreferences>(() =>
+    readReminderPreferences(),
+  );
   const [activeSession, setActiveSession] = useState<ActiveQuizSession | null>(null);
 
   const todayKey = useMemo(() => getTodayKey(), []);
   const adminFlag = isAdminUser(user);
 
-  // Initial Firestore connectivity verification
+  // Initial Firestore connectivity verification & on-device Cache API hydration
   useEffect(() => {
     void testConnection();
+    void hydrateAllCachedData().then((snap) => {
+      if (!auth.currentUser && snap.learner) {
+        setLearner((prev) =>
+          prev.xp === 0 && prev.completedLessons.length === 0 && prev.masteredWordIds.length === 0
+            ? snap.learner!
+            : prev,
+        );
+      }
+      if (snap.localWords?.length) {
+        setLocalWords((prev) => (prev.length > 0 ? prev : snap.localWords!));
+      }
+      if (snap.cloudWords?.length) {
+        setCloudWords((prev) => (prev.length > 0 ? prev : snap.cloudWords!));
+      }
+      if (snap.localSentences?.length) {
+        setLocalSentences((prev) => (prev.length > 0 ? prev : snap.localSentences!));
+      }
+      if (snap.cloudSentences?.length) {
+        setCloudSentences((prev) => (prev.length > 0 ? prev : snap.cloudSentences!));
+      }
+      if (snap.localVoiceClips && Object.keys(snap.localVoiceClips).length > 0) {
+        setLocalVoiceClips((prev) =>
+          Object.keys(prev).length > 0 ? prev : snap.localVoiceClips!,
+        );
+      }
+      if (snap.cloudVoiceClips && Object.keys(snap.cloudVoiceClips).length > 0) {
+        setCloudVoiceClips((prev) =>
+          Object.keys(prev).length > 0 ? prev : snap.cloudVoiceClips!,
+        );
+      }
+      if (snap.localHistory?.length) {
+        setLocalHistory((prev) => (prev.length > 0 ? prev : snap.localHistory!));
+      }
+      if (snap.cloudHistory?.length) {
+        setCloudHistory((prev) => (prev.length > 0 ? prev : snap.cloudHistory!));
+      }
+      if (snap.leaderboard?.length) {
+        setCloudLeaderboard((prev) => (prev.length > 0 ? prev : snap.leaderboard!));
+      }
+      if (snap.reminderPrefs) {
+        setReminderPrefs(snap.reminderPrefs);
+      }
+    });
   }, []);
 
-  // Persist guest/local caches
+  // Persist app datasets in localStorage AND on-device Cache API
   useEffect(() => {
     writeStorage(STORAGE_LEARNER, learner);
+    void writeCachedData('learner', learner);
   }, [learner]);
 
   useEffect(() => {
     writeStorage(STORAGE_WORDS, localWords);
+    void writeCachedData('local-words', localWords);
   }, [localWords]);
 
   useEffect(() => {
+    if (cloudWords.length > 0) {
+      void writeCachedData('cloud-words', cloudWords);
+    }
+  }, [cloudWords]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_SENTENCES, localSentences);
+    void writeCachedData('local-sentences', localSentences);
+  }, [localSentences]);
+
+  useEffect(() => {
+    if (cloudSentences.length > 0) {
+      void writeCachedData('cloud-sentences', cloudSentences);
+    }
+  }, [cloudSentences]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_VOICE_CLIPS, localVoiceClips);
+    void writeCachedData('local-voice-clips', localVoiceClips);
+  }, [localVoiceClips]);
+
+  useEffect(() => {
+    if (Object.keys(cloudVoiceClips).length > 0) {
+      void writeCachedData('cloud-voice-clips', cloudVoiceClips);
+    }
+  }, [cloudVoiceClips]);
+
+  useEffect(() => {
     writeStorage(STORAGE_HISTORY, localHistory);
+    void writeCachedData('local-history', localHistory);
   }, [localHistory]);
+
+  useEffect(() => {
+    if (cloudHistory.length > 0) {
+      void writeCachedData('cloud-history', cloudHistory);
+    }
+  }, [cloudHistory]);
+
+  useEffect(() => {
+    if (cloudLeaderboard.length > 0) {
+      void writeCachedData('leaderboard', cloudLeaderboard);
+    }
+  }, [cloudLeaderboard]);
+
+  const handleSyncDeviceCache = useCallback(async () => {
+    await Promise.all([
+      writeCachedData('learner', learner),
+      writeCachedData('local-words', localWords),
+      writeCachedData('cloud-words', cloudWords),
+      writeCachedData('local-sentences', localSentences),
+      writeCachedData('cloud-sentences', cloudSentences),
+      writeCachedData('local-voice-clips', localVoiceClips),
+      writeCachedData('cloud-voice-clips', cloudVoiceClips),
+      writeCachedData('local-history', localHistory),
+      writeCachedData('cloud-history', cloudHistory),
+      writeCachedData('leaderboard', cloudLeaderboard),
+      writeCachedData('reminder-prefs', reminderPrefs),
+    ]);
+  }, [
+    learner,
+    localWords,
+    cloudWords,
+    localSentences,
+    cloudSentences,
+    localVoiceClips,
+    cloudVoiceClips,
+    localHistory,
+    cloudHistory,
+    cloudLeaderboard,
+    reminderPrefs,
+  ]);
+
+  const syncCloudForUser = useCallback(async (nextUser: User) => {
+    if (!nextUser.emailVerified) {
+      return;
+    }
+    try {
+      await syncPrivateProfile(nextUser);
+      const guestSeed = readStorage<LearnerState>(STORAGE_LEARNER, DEFAULT_LEARNER);
+      const synced = await loadOrCreateLearnerProfile(nextUser, guestSeed);
+      setLearner(synced);
+
+      const includeDrafts = isAdminUser(nextUser);
+      const [lb, cw, cs, cv, ch] = await Promise.all([
+        fetchPublicLeaderboard(),
+        fetchPublishedCustomWords(includeDrafts),
+        fetchCustomSentences(includeDrafts),
+        fetchVoiceClips(includeDrafts),
+        fetchHistoryEntries(),
+      ]);
+      setCloudLeaderboard(lb);
+      setCloudWords(cw.map(cloudWordToIgutaWord));
+      setCloudSentences(cs.map(cloudSentenceToIgutaSentence));
+
+      const clipMap: Record<string, VoiceClipEntry> = {};
+      for (const clip of cv) {
+        clipMap[clip.targetId] = cloudClipToEntry(clip);
+      }
+      setCloudVoiceClips(clipMap);
+
+      setCloudHistory(
+        ch.map((h) => ({
+          id: h.entryId,
+          title: h.title,
+          era: h.era,
+          category: h.category,
+          summary: h.summary,
+          source: h.source,
+          authorName: h.authorName,
+          ownerId: h.ownerId,
+          createdAtMs: h.createdAtMs,
+        })),
+      );
+    } catch (err) {
+      console.error('Cloud sync notice:', err);
+    }
+  }, []);
 
   // Auth listener & cloud sync
   useEffect(() => {
@@ -202,46 +427,16 @@ export default function App() {
 
       if (!nextUser) {
         setAuthReady(true);
-        setCloudLeaderboard([]);
-        setCloudWords([]);
-        setCloudHistory([]);
         return;
       }
 
-      try {
-        await syncPrivateProfile(nextUser);
-        const guestSeed = readStorage<LearnerState>(STORAGE_LEARNER, DEFAULT_LEARNER);
-        const synced = await loadOrCreateLearnerProfile(nextUser, guestSeed);
-        setLearner(synced);
-
-        const [lb, cw, ch] = await Promise.all([
-          fetchPublicLeaderboard(),
-          fetchPublishedCustomWords(isAdminUser(nextUser)),
-          fetchHistoryEntries(),
-        ]);
-        setCloudLeaderboard(lb);
-        setCloudWords(cw.map(cloudWordToIgutaWord));
-        setCloudHistory(
-          ch.map((h) => ({
-            id: h.entryId,
-            title: h.title,
-            era: h.era,
-            category: h.category,
-            summary: h.summary,
-            source: h.source,
-            authorName: h.authorName,
-            ownerId: h.ownerId,
-            createdAtMs: h.createdAtMs,
-          })),
-        );
-      } catch (err) {
-        console.error('Cloud sync notice:', err);
-      } finally {
-        setAuthReady(true);
+      if (nextUser.emailVerified) {
+        await syncCloudForUser(nextUser);
       }
+      setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
+  }, [syncCloudForUser]);
 
   const customWords = useMemo(() => {
     const map = new Map<string, IgutaWord>();
@@ -253,6 +448,46 @@ export default function App() {
   const customWordIds = useMemo(() => new Set(customWords.map((w) => w.id)), [customWords]);
 
   const allWords = useMemo(() => [...IGUTA_WORDS, ...customWords], [customWords]);
+
+  const customSentences = useMemo(() => {
+    const map = new Map<string, IgutaSentence>();
+    for (const s of localSentences) map.set(s.id, s);
+    for (const s of cloudSentences) map.set(s.id, s);
+    return Array.from(map.values());
+  }, [localSentences, cloudSentences]);
+
+  const allSentences = useMemo(
+    () => [...IGUTA_SENTENCES, ...customSentences],
+    [customSentences],
+  );
+
+  const recordedClips = useMemo(
+    () => ({ ...localVoiceClips, ...cloudVoiceClips }),
+    [localVoiceClips, cloudVoiceClips],
+  );
+
+  useEffect(() => {
+    const urlMap: Record<string, string> = {};
+    for (const [targetId, clip] of Object.entries(recordedClips)) {
+      urlMap[targetId] = clip.audioDataUrl;
+    }
+    setRecordedVoiceClips(urlMap);
+  }, [recordedClips]);
+
+  // Daily study notification check
+  useEffect(() => {
+    const check = () => {
+      void maybeTriggerDailyReminder({
+        prefs: reminderPrefs,
+        todayKey,
+        dailyDone: learner.dailyQuizCompletedDate === todayKey,
+        streak: learner.streak,
+      });
+    };
+    check();
+    const timer = window.setInterval(check, 60_000);
+    return () => window.clearInterval(timer);
+  }, [reminderPrefs, todayKey, learner.dailyQuizCompletedDate, learner.streak]);
 
   const allHistoryEntries = useMemo(() => {
     const map = new Map<string, HistoryItem>();
@@ -285,24 +520,68 @@ export default function App() {
   const commitLearnerUpdate = (updater: (prev: LearnerState) => LearnerState) => {
     setLearner((prev) => {
       const next = updater(prev);
-      if (user && next.uid === user.uid) {
+      if (user && user.emailVerified && next.uid === user.uid) {
         void saveLearnerProgress(next).catch((err) => console.error('Save progress failed:', err));
       }
       return next;
     });
   };
 
-  const handleSignIn = async () => {
+  const handleOpenAuth = (mode: 'signup' | 'signin' = 'signup') => {
+    setAuthError(null);
+    setAuthModalMode(mode);
+    setShowAuthModal(true);
+  };
+
+  const handleRefreshVerification = async () => {
+    setVerifyingBusy(true);
     setAuthError(null);
     try {
-      await signInWithGoogle();
+      const reloaded = await refreshCurrentUser();
+      if (reloaded && reloaded.emailVerified) {
+        setUser(reloaded);
+        await syncCloudForUser(reloaded);
+        setAuthNotice('Email verified! Your Iguta Path progress is now syncing with the cloud.');
+      } else {
+        setAuthNotice('Verification pending — please click the link in your email inbox first.');
+      }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
+      setAuthError(err instanceof Error ? err.message : 'Unable to refresh account status.');
+    } finally {
+      setVerifyingBusy(false);
     }
+  };
+
+  const handleResendVerification = async () => {
+    if (!user) return;
+    setVerifyingBusy(true);
+    setAuthError(null);
+    try {
+      if (user.emailVerified) {
+        setAuthNotice('Your account is already verified.');
+      } else {
+        await resendVerificationEmail(user);
+        setAuthNotice(
+          `Verification email re-sent to ${user.email}. Please check your inbox and spam folder.`,
+        );
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not resend verification email.');
+    } finally {
+      setVerifyingBusy(false);
+    }
+  };
+
+  const handleSaveReminderPrefs = (next: ReminderPreferences) => {
+    setReminderPrefs(next);
+    writeReminderPreferences(next);
+    void writeCachedData('reminder-prefs', next);
+    void syncNativeDailyNotificationSchedule(next);
   };
 
   const handleSignOut = async () => {
     await signOutLearner();
+    setAuthNotice(null);
     setLearner((prev) => ({ ...prev, uid: 'guest-local' }));
   };
 
@@ -337,7 +616,7 @@ export default function App() {
     if (learner.hearts === 0) {
       commitLearnerUpdate((prev) => ({ ...prev, hearts: 5 }));
     }
-    const sourcePool = pool.length >= 4 ? pool : IGUTA_SENTENCES;
+    const sourcePool = pool.length >= 4 ? pool : allSentences;
     const questions = buildSentenceQuizQuestions(
       sourcePool,
       6,
@@ -370,7 +649,7 @@ export default function App() {
       );
       const completedLessons =
         activeSession.lessonKey && !prev.completedLessons.includes(activeSession.lessonKey)
-          ? [...prev.completedLessons, activeSession.lessonKey].slice(0, 64)
+          ? [...prev.completedLessons, activeSession.lessonKey].slice(0, 120)
           : prev.completedLessons;
 
       return {
@@ -387,7 +666,7 @@ export default function App() {
       };
     });
 
-    if (user) {
+    if (user && user.emailVerified) {
       void recordQuizEntry({
         mode: activeSession.mode,
         unitId: activeSession.lessonKey || activeSession.unitId,
@@ -454,7 +733,7 @@ export default function App() {
     const entryId = slugifyRecordId('hist', input.title);
     const authorName = learner.displayName || 'Community Member';
 
-    if (user) {
+    if (user && user.emailVerified) {
       await createCloudHistoryEntry({
         entryId,
         ...input,
@@ -567,6 +846,132 @@ export default function App() {
     }
   };
 
+  const handleBulkCreateWords = async (words: Omit<IgutaWord, 'id' | 'unitId'>[]): Promise<number> => {
+    const prepared: IgutaWord[] = words.map((word, idx) => {
+      const base = slugifyRecordId('cw', word.iguta).slice(0, 56);
+      const wordId = `${base}-${idx}`;
+      return { id: wordId, unitId: 'custom', ...word };
+    });
+
+    if (adminFlag && user) {
+      for (const item of prepared) {
+        await createCloudWord({
+          wordId: item.id,
+          iguta: item.iguta,
+          english: item.english,
+          phonetic: item.phonetic,
+          ipa: item.ipa || '',
+          category: item.category,
+          partOfSpeech: item.partOfSpeech,
+          plural: item.plural || '',
+          variant: item.variant || '',
+          exampleNote: item.exampleNote || '',
+          culturalNote: item.culturalNote || '',
+          source: item.source,
+          isPublished: true,
+        });
+      }
+      setCloudWords((prev) => [...prepared, ...prev]);
+    } else {
+      setLocalWords((prev) => [...prepared, ...prev]);
+    }
+    return prepared.length;
+  };
+
+  // Admin Sentence CRUD
+  const handleCreateSentence = async (sentence: Omit<IgutaSentence, 'id'>) => {
+    const sentenceId = slugifyRecordId('cs', sentence.iguta);
+    if (adminFlag && user) {
+      await createCloudSentence({
+        sentenceId,
+        iguta: sentence.iguta,
+        english: sentence.english,
+        phonetic: sentence.phonetic,
+        category: sentence.category,
+        kind: sentence.kind,
+        note: sentence.note || '',
+        keyWords: sentence.keyWords || [],
+        source: sentence.source,
+        isPublished: true,
+      });
+      setCloudSentences((prev) => [{ id: sentenceId, ...sentence }, ...prev]);
+    } else {
+      setLocalSentences((prev) => [{ id: sentenceId, ...sentence }, ...prev]);
+    }
+  };
+
+  const handleUpdateSentence = async (id: string, sentence: Omit<IgutaSentence, 'id'>) => {
+    const isCloud = cloudSentences.some((s) => s.id === id);
+    if (isCloud && adminFlag && user) {
+      await updateCloudSentence(id, {
+        iguta: sentence.iguta,
+        english: sentence.english,
+        phonetic: sentence.phonetic,
+        category: sentence.category,
+        kind: sentence.kind,
+        note: sentence.note || '',
+        keyWords: sentence.keyWords || [],
+        source: sentence.source,
+        isPublished: true,
+      });
+      setCloudSentences((prev) => prev.map((s) => (s.id === id ? { id, ...sentence } : s)));
+    } else {
+      setLocalSentences((prev) => prev.map((s) => (s.id === id ? { id, ...sentence } : s)));
+    }
+  };
+
+  const handleDeleteSentence = async (id: string) => {
+    const isCloud = cloudSentences.some((s) => s.id === id);
+    if (isCloud && adminFlag && user) {
+      await deleteCloudSentence(id);
+      setCloudSentences((prev) => prev.filter((s) => s.id !== id));
+    } else {
+      setLocalSentences((prev) => prev.filter((s) => s.id !== id));
+    }
+  };
+
+  // Admin Voice Studio CRUD
+  const handleSaveVoiceClip = async (clip: VoiceClipEntry) => {
+    if (adminFlag && user) {
+      await saveCloudVoiceClip({
+        clipId: clip.targetId,
+        targetId: clip.targetId,
+        targetType: clip.targetType,
+        mimeType: clip.mimeType,
+        audioDataUrl: clip.audioDataUrl,
+        durationMs: clip.durationMs,
+        isPublished: true,
+      });
+      setCloudVoiceClips((prev) => ({
+        ...prev,
+        [clip.targetId]: { ...clip, isLocalOnly: false },
+      }));
+    } else {
+      setLocalVoiceClips((prev) => ({
+        ...prev,
+        [clip.targetId]: { ...clip, isLocalOnly: true },
+      }));
+    }
+  };
+
+  const handleDeleteVoiceClip = async (targetId: string) => {
+    const isCloud = Boolean(cloudVoiceClips[targetId]);
+    if (isCloud && adminFlag && user) {
+      await deleteCloudVoiceClip(targetId);
+      setCloudVoiceClips((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+    } else {
+      setLocalVoiceClips((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+    }
+  };
+
   const navItems: { key: TabKey; label: string; shortLabel: string; icon: typeof MapIcon }[] = [
     { key: 'learn', label: 'Learn', shortLabel: 'Learn', icon: MapIcon },
     { key: 'flashcards', label: 'Flashcards', shortLabel: 'Cards', icon: Layers },
@@ -582,13 +987,26 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleHeaderNavKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll('button'));
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+    buttons[nextIdx]?.focus();
+  };
+
   const baseNumbersCount = allWords.filter((w) => w.category === 'numbers').length;
 
   return (
     <div className="min-h-screen bg-[#F6F8F6] text-[#142119] flex flex-col">
       {/* Clean 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#D9E2DB]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -601,6 +1019,7 @@ export default function App() {
           {/* Zone 2: Single-line Navigation Links */}
           <nav
             aria-label="Primary navigation"
+            onKeyDown={handleHeaderNavKeyDown}
             className="hidden md:flex items-center gap-6 text-sm font-semibold"
           >
             {navItems.map((item) => {
@@ -622,9 +1041,23 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Install & Sign In Action */}
+          {/* Zone 3: Reminders & Account Action */}
           <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              onClick={() => setShowNotificationsModal(true)}
+              aria-label="Daily practice notifications"
+              title="Daily practice reminders"
+              className="relative p-2 rounded-xl bg-[#F6F8F6] border border-[#D9E2DB] text-[#142119] hover:bg-[#EBF5EE] hover:text-[#15803D] transition-colors cursor-pointer shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+              {reminderPrefs.enabled && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#15803D]"
+                />
+              )}
+            </button>
             {user ? (
               <button
                 type="button"
@@ -637,7 +1070,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={handleSignIn}
+                onClick={() => handleOpenAuth('signup')}
                 className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl bg-[#15803D] border-b-2 border-[#14532D] text-xs font-semibold text-white hover:bg-[#166534] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
@@ -647,6 +1080,54 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Account Verification / Feedback Banners */}
+      {user && !user.emailVerified && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 w-full">
+          <div className="rounded-2xl bg-[#EBF5EE] border border-[#15803D]/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs text-[#142119]">
+              <MailCheck className="w-4 h-4 text-[#15803D] shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                Verify <strong>{user.email}</strong> via the link sent to your inbox so your XP and progress sync to the cloud.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={verifyingBusy}
+                onClick={handleRefreshVerification}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                I've Verified — Sync Now
+              </button>
+              <button
+                type="button"
+                disabled={verifyingBusy}
+                onClick={handleResendVerification}
+                className="px-3 py-1.5 rounded-lg bg-white border border-[#D9E2DB] text-xs font-semibold text-[#142119] hover:bg-[#F6F8F6] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                Resend Email
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {authNotice && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 w-full">
+          <div className="rounded-xl bg-[#EBF5EE] border border-[#15803D]/30 px-4 py-2.5 text-xs font-medium text-[#14532D] flex items-center justify-between gap-3">
+            <span>{authNotice}</span>
+            <button
+              type="button"
+              onClick={() => setAuthNotice(null)}
+              className="text-xs font-bold underline cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {authError && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 w-full">
@@ -694,13 +1175,14 @@ export default function App() {
         ) : activeTab === 'dictionary' ? (
           <DictionaryView
             words={allWords}
-            sentences={IGUTA_SENTENCES}
+            sentences={allSentences}
             mode={dictionaryMode}
             onModeChange={setDictionaryMode}
             masteredWordIds={learner.masteredWordIds}
             onToggleMastered={handleToggleMastered}
             customWordIds={customWordIds}
             onStartSentenceQuiz={handleStartSentenceQuiz}
+            onSyncDeviceCache={handleSyncDeviceCache}
           />
         ) : activeTab === 'history' ? (
           <HistoryView
@@ -717,23 +1199,33 @@ export default function App() {
             rankedWeekly={rankedWeekly}
             rankedStreak={rankedStreak}
             learner={learner}
-            isSignedIn={Boolean(user && authReady)}
-            onSignIn={handleSignIn}
+            isSignedIn={Boolean(user && user.emailVerified && authReady)}
+            onSignIn={() => handleOpenAuth('signup')}
             onUpdateDisplayName={handleUpdateDisplayName}
           />
         ) : (
           <AdminDashboardView
             totalWordsCount={allWords.length}
             baseNumbersCount={baseNumbersCount}
+            allWords={allWords}
+            allSentences={allSentences}
             customWords={customWords}
+            customSentences={customSentences}
+            recordedClips={recordedClips}
             historyEntries={allHistoryEntries}
             isSignedIn={Boolean(user)}
             isAdmin={adminFlag}
             userEmail={user?.email || null}
-            onSignIn={handleSignIn}
+            onSignIn={() => handleOpenAuth('signin')}
             onCreateWord={handleCreateWord}
+            onBulkCreateWords={handleBulkCreateWords}
             onUpdateWord={handleUpdateWord}
             onDeleteWord={handleDeleteWord}
+            onCreateSentence={handleCreateSentence}
+            onUpdateSentence={handleUpdateSentence}
+            onDeleteSentence={handleDeleteSentence}
+            onSaveVoiceClip={handleSaveVoiceClip}
+            onDeleteVoiceClip={handleDeleteVoiceClip}
             onDeleteHistory={handleDeleteHistory}
           />
         )}
@@ -743,11 +1235,7 @@ export default function App() {
       <footer className="hidden md:block border-t border-[#D9E2DB] bg-white">
         <div className="max-w-7xl mx-auto px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#4F6356]">
           <span>Iguta Path · Preserving the Anaguta (Iguta) language of Jos North, Plateau State</span>
-          <div className="flex items-center gap-4">
-            <PWAInstallButton variant="footer" />
-            <span>·</span>
-            <span>Data attributed to Shimizu (1979), MPI Numeral Systems, Ado (2017) &amp; Anaguta heritage archives</span>
-          </div>
+          <span>Data attributed to Shimizu (1979), MPI Numeral Systems, Ado (2017) &amp; Anaguta heritage archives</span>
         </div>
       </footer>
 
@@ -774,6 +1262,22 @@ export default function App() {
           );
         })}
       </nav>
+
+      <AuthModal
+        open={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        defaultMode={authModalMode}
+        onAuthSuccess={(message) => {
+          if (message) setAuthNotice(message);
+        }}
+      />
+
+      <NotificationsModal
+        open={showNotificationsModal}
+        onClose={() => setShowNotificationsModal(false)}
+        prefs={reminderPrefs}
+        onSavePrefs={handleSaveReminderPrefs}
+      />
 
       <OfflineIndicator />
     </div>

@@ -128,6 +128,19 @@ app.post('/api/tts', async (req, res) => {
   }
 });
 
+app.get('/.well-known/assetlinks.json', (_req, res) => {
+  const configured = process.env.ANDROID_ASSETLINKS_JSON;
+  if (configured) {
+    try {
+      res.type('application/json').send(JSON.parse(configured));
+      return;
+    } catch {
+      // Fall through to empty array if invalid JSON
+    }
+  }
+  res.type('application/json').send([]);
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, ttsConfigured: Boolean(audioAi) });
 });

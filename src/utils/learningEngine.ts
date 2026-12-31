@@ -1,6 +1,18 @@
 import type { IgutaWord, LearningUnit } from '../data/anagutaDatabase';
 
-export type QuizQuestionType = 'iguta-to-english' | 'english-to-iguta' | 'audio-listen';
+export type QuizQuestionType =
+  | 'iguta-to-english'
+  | 'english-to-iguta'
+  | 'audio-listen'
+  | 'match-pairs'
+  | 'type-iguta';
+
+export interface QuizPairItem {
+  id: string;
+  iguta: string;
+  phonetic: string;
+  english: string;
+}
 
 export interface QuizQuestion {
   id: string;
@@ -9,6 +21,8 @@ export interface QuizQuestion {
   hint?: string;
   word: IgutaWord;
   options: { id: string; label: string; sublabel?: string; isCorrect: boolean }[];
+  pairs?: QuizPairItem[];
+  shuffledPairTargets?: { id: string; label: string }[];
 }
 
 export interface LearnerState {
@@ -155,6 +169,36 @@ function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
   return copy;
 }
 
+export function normalizeIgutaForTyping(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/ə/g, 'e')
+    .replace(/ɛ/g, 'e')
+    .replace(/ɔ/g, 'o')
+    .replace(/ŋ/g, 'ng')
+    .replace(/ʃ/g, 'sh')
+    .replace(/ʒ/g, 'zh')
+    .replace(/[ːʔ]/g, '')
+    .replace(/['’".,!?;:()\-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isTypingAnswerCorrect(
+  userInput: string,
+  word: Pick<IgutaWord, 'iguta'>,
+): boolean {
+  const normalizedInput = normalizeIgutaForTyping(userInput);
+  if (!normalizedInput) return false;
+  const variants = word.iguta
+    .split(/[\/,]/)
+    .map((v) => normalizeIgutaForTyping(v))
+    .filter(Boolean);
+  return variants.includes(normalizedInput);
+}
+
 export function buildQuizQuestions(
   targetWords: IgutaWord[],
   allWords: IgutaWord[],
@@ -167,10 +211,63 @@ export function buildQuizQuestions(
     'iguta-to-english',
     'english-to-iguta',
     'audio-listen',
+    'match-pairs',
+    'type-iguta',
+    'iguta-to-english',
   ];
 
   return pool.map((word, idx) => {
-    const type = questionTypes[idx % questionTypes.length];
+    const type =
+      idx === 3 && allWords.length >= 4
+        ? 'match-pairs'
+        : questionTypes[idx % questionTypes.length];
+
+    if (type === 'match-pairs') {
+      const uniqueCandidates: IgutaWord[] = [];
+      const seenEnglish = new Set<string>();
+      const seenIguta = new Set<string>();
+      for (const candidate of shuffleWithRng([...targetWords, ...allWords], rng)) {
+        if (seenEnglish.has(candidate.english) || seenIguta.has(candidate.iguta)) continue;
+        seenEnglish.add(candidate.english);
+        seenIguta.add(candidate.iguta);
+        uniqueCandidates.push(candidate);
+        if (uniqueCandidates.length >= 4) break;
+      }
+
+      const pairs: QuizPairItem[] = uniqueCandidates.map((c) => ({
+        id: c.id,
+        iguta: c.iguta,
+        phonetic: c.phonetic,
+        english: c.english,
+      }));
+
+      const shuffledPairTargets = shuffleWithRng(
+        pairs.map((p) => ({ id: p.id, label: p.english })),
+        rng,
+      );
+
+      return {
+        id: `${seedStr}-match-${idx}`,
+        type: 'match-pairs',
+        prompt: 'Match each Iguta word with its English meaning',
+        word: uniqueCandidates[0] || word,
+        options: [],
+        pairs,
+        shuffledPairTargets,
+      };
+    }
+
+    if (type === 'type-iguta') {
+      return {
+        id: `${seedStr}-${word.id}-type-${idx}`,
+        type: 'type-iguta',
+        prompt: `Type "${word.english}" in Iguta`,
+        hint: `Syllables: ${word.phonetic}`,
+        word,
+        options: [],
+      };
+    }
+
     const sameCategory = allWords.filter(
       (w) => w.id !== word.id && w.category === word.category,
     );

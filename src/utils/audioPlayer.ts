@@ -1,13 +1,28 @@
 import type { IgutaWord } from '../data/anagutaDatabase';
 
 export interface PlayResult {
-  source: 'tts' | 'speech' | 'error';
+  source: 'recorded' | 'tts' | 'speech' | 'error';
   message?: string;
 }
 
 const TTS_CACHE_NAME = 'iguta-tts-audio-v1';
 const clientAudioCache = new Map<string, string>();
+let recordedClipsByTargetId = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
+
+export function setRecordedVoiceClips(clips: Record<string, string>): void {
+  const next = new Map<string, string>();
+  for (const [targetId, dataUrl] of Object.entries(clips)) {
+    if (targetId && dataUrl.startsWith('data:audio/')) {
+      next.set(targetId, dataUrl);
+    }
+  }
+  recordedClipsByTargetId = next;
+}
+
+export function hasRecordedVoiceClip(targetId: string): boolean {
+  return recordedClipsByTargetId.has(targetId);
+}
 
 function buildPersistentCacheKey(cacheKey: string): string {
   return `/__offline_tts__/${encodeURIComponent(cacheKey)}`;
@@ -41,6 +56,124 @@ async function writePersistentAudio(cacheKey: string, dataUrl: string): Promise<
   }
 }
 
+export async function getOfflineCachedAudioCount(): Promise<number> {
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    return recordedClipsByTargetId.size;
+  }
+  try {
+    const cache = await window.caches.open(TTS_CACHE_NAME);
+    const keys = await cache.keys();
+    return keys.length + recordedClipsByTargetId.size;
+  } catch {
+    return recordedClipsByTargetId.size;
+  }
+}
+
+export async function clearOfflineAudioCache(): Promise<void> {
+  clientAudioCache.clear();
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    await window.caches.delete(TTS_CACHE_NAME);
+  } catch {
+    // Ignore errors
+  }
+}
+
+export interface OfflinePackProgress {
+  completed: number;
+  total: number;
+  cachedAudioCount: number;
+  speechFallbackCount: number;
+}
+
+export async function downloadOfflineAudioPack(
+  words: Pick<IgutaWord, 'id' | 'iguta' | 'phonetic'>[],
+  onProgress: (progress: OfflinePackProgress) => void,
+  signal?: AbortSignal,
+): Promise<OfflinePackProgress> {
+  const total = words.length;
+  let completed = 0;
+  let cachedAudioCount = 0;
+  let speechFallbackCount = 0;
+  let cursor = 0;
+  const concurrency = 3;
+
+  const worker = async () => {
+    while (cursor < words.length) {
+      if (signal?.aborted) return;
+      const word = words[cursor++];
+      if (!word) break;
+
+      if (recordedClipsByTargetId.has(word.id)) {
+        cachedAudioCount += 1;
+        completed += 1;
+        onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
+        continue;
+      }
+
+      const cacheKey = `${word.id}::normal`;
+      const existing = clientAudioCache.get(cacheKey) || (await readPersistentAudio(cacheKey));
+      if (existing) {
+        clientAudioCache.set(cacheKey, existing);
+        cachedAudioCount += 1;
+        completed += 1;
+        onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
+        continue;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        speechFallbackCount += 1;
+        completed += 1;
+        onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
+        continue;
+      }
+
+      try {
+        const spokenText = word.phonetic.replace(/-/g, ' ');
+        const response = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: spokenText,
+            word: word.iguta,
+            slow: false,
+          }),
+          signal,
+        });
+        if (response.ok) {
+          const data = (await response.json()) as {
+            audioBase64?: string;
+            mimeType?: string;
+          };
+          if (data.audioBase64) {
+            const mime = data.mimeType || 'audio/wav';
+            const dataUrl = `data:${mime};base64,${data.audioBase64}`;
+            clientAudioCache.set(cacheKey, dataUrl);
+            await writePersistentAudio(cacheKey, dataUrl);
+            cachedAudioCount += 1;
+          } else {
+            speechFallbackCount += 1;
+          }
+        } else {
+          speechFallbackCount += 1;
+        }
+      } catch {
+        if (signal?.aborted) return;
+        speechFallbackCount += 1;
+      }
+
+      completed += 1;
+      onProgress({ completed, total, cachedAudioCount, speechFallbackCount });
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, Math.max(1, words.length)) }, () => worker()),
+  );
+
+  return { completed, total, cachedAudioCount, speechFallbackCount };
+}
+
 function stopCurrentPlayback() {
   if (activeAudio) {
     activeAudio.pause();
@@ -55,7 +188,7 @@ function stopCurrentPlayback() {
 function playDataUrl(dataUrl: string, slow: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
     const audio = new Audio(dataUrl);
-    audio.playbackRate = slow ? 0.88 : 1.0;
+    audio.playbackRate = slow ? 0.82 : 1.0;
     activeAudio = audio;
     audio.onended = () => {
       if (activeAudio === audio) activeAudio = null;
@@ -102,9 +235,24 @@ export async function playWordPronunciation(
   const slow = Boolean(options.slow);
   stopCurrentPlayback();
 
+  // 1. Highest priority: Native Elder Voice Clip recorded in Admin
+  const recordedClip = recordedClipsByTargetId.get(word.id);
+  if (recordedClip) {
+    try {
+      await playDataUrl(recordedClip, slow);
+      return { source: 'recorded' };
+    } catch {
+      // Fall through if local playback fails
+    }
+  }
+
   const spokenText = word.phonetic.replace(/-/g, ' ');
   const cacheKey = `${word.id}::${slow ? 'slow' : 'normal'}`;
-  const cachedUrl = clientAudioCache.get(cacheKey) || (await readPersistentAudio(cacheKey));
+  const fallbackNormalKey = `${word.id}::normal`;
+  const cachedUrl =
+    clientAudioCache.get(cacheKey) ||
+    (await readPersistentAudio(cacheKey)) ||
+    (slow ? clientAudioCache.get(fallbackNormalKey) || (await readPersistentAudio(fallbackNormalKey)) : null);
 
   if (cachedUrl) {
     clientAudioCache.set(cacheKey, cachedUrl);

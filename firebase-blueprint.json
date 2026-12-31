@@ -61,7 +61,7 @@
         },
         "completedLessons": {
           "type": "array",
-          "description": "Bounded list of completed lesson identifiers (max 64)."
+          "description": "Bounded list of completed lesson identifiers (max 120)."
         },
         "masteredWordIds": {
           "type": "array",
@@ -333,6 +333,152 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomSentence": {
+      "title": "CustomSentence",
+      "description": "Admin-managed documented Iguta sentence, phrase, or song line.",
+      "type": "object",
+      "properties": {
+        "sentenceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "iguta": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "english": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "phonetic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": ["everyday", "family", "home", "body", "culture"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["sentence", "phrase", "song"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "keyWords": {
+          "type": "array",
+          "description": "Bounded list of up to 12 key word glosses."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sentenceId",
+        "iguta",
+        "english",
+        "phonetic",
+        "category",
+        "kind",
+        "note",
+        "keyWords",
+        "source",
+        "createdBy",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VoiceClip": {
+      "title": "VoiceClip",
+      "description": "Admin-recorded native pronunciation audio clip for an Iguta word or sentence.",
+      "type": "object",
+      "properties": {
+        "clipId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["word", "sentence"]
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 48
+        },
+        "audioDataUrl": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 160000
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clipId",
+        "targetId",
+        "targetType",
+        "mimeType",
+        "audioDataUrl",
+        "durationMs",
+        "recordedBy",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -351,6 +497,14 @@
     "/customWords/{wordId}": {
       "schema": { "$ref": "#/entities/CustomWord" },
       "description": "Admin-managed dictionary entries published to the live Iguta lexicon."
+    },
+    "/customSentences/{sentenceId}": {
+      "schema": { "$ref": "#/entities/CustomSentence" },
+      "description": "Admin-managed Iguta sentences, phrases, and song lines."
+    },
+    "/voiceClips/{clipId}": {
+      "schema": { "$ref": "#/entities/VoiceClip" },
+      "description": "Admin-recorded native pronunciation audio clips keyed by target word or sentence ID."
     },
     "/historyEntries/{entryId}": {
       "schema": { "$ref": "#/entities/HistoryEntry" },

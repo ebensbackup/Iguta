@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slugifyRecordId, validateHistoryForm, validateWordForm } from './wordValidator';
+import {
+  parseBulkWordImport,
+  slugifyRecordId,
+  validateHistoryForm,
+  validateSentenceForm,
+  validateVoiceClipInput,
+  validateWordForm,
+} from './wordValidator';
 
 test('validateWordForm accepts clean Iguta entry and rejects missing fields', () => {
   const good = validateWordForm({
@@ -25,6 +32,78 @@ test('validateWordForm accepts clean Iguta entry and rejects missing fields', ()
     source: '',
   });
   assert.equal(bad.ok, false);
+});
+
+test('parseBulkWordImport parses CSV, TSV, and pipe formats with header detection and row errors', () => {
+  const sample = [
+    'iguta,english,phonetic,category,partOfSpeech,plural,culturalNote,source',
+    'àkùr,Twelve-group,ah-KOOR,numbers,numeral,,Base multiplier,MPI Archive',
+    'ùtá | Bow | oo-TAH | culture | noun | tùtá | Traditional emblem | Elder Oral Record',
+    'invalidrow_without_english',
+  ].join('\n');
+
+  const result = parseBulkWordImport(sample, 'culture', 'Community CSV');
+  assert.equal(result.rows.length, 2);
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.rows[0].category, 'numbers');
+  assert.equal(result.rows[1].iguta, 'ùtá');
+  assert.equal(result.rows[1].plural, 'tùtá');
+  assert.equal(result.errors[0].lineNumber, 4);
+});
+
+test('validateSentenceForm validates sentence fields and splits keyWords', () => {
+  const ok = validateSentenceForm({
+    iguta: 'Màá sùà mmìnì',
+    english: 'I am drinking water',
+    phonetic: 'mah-AH soo-ah mmee-nee',
+    category: 'everyday',
+    kind: 'sentence',
+    note: 'Progressive aspect',
+    keyWordsText: 'màá (I), sùà (drink), mmìnì (water)',
+    source: 'Elder Recording Session',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.sanitized?.keyWords.length, 3);
+
+  const missing = validateSentenceForm({
+    iguta: '',
+    english: 'Hello',
+    phonetic: 'hel-lo',
+    category: 'everyday',
+    kind: 'phrase',
+    source: 'Test',
+  });
+  assert.equal(missing.ok, false);
+});
+
+test('validateVoiceClipInput checks mime type, duration bounds, and data URI payload size', () => {
+  const valid = validateVoiceClipInput({
+    targetId: 'w-mmini',
+    targetType: 'word',
+    mimeType: 'audio/webm;codecs=opus',
+    audioDataUrl: `data:audio/webm;base64,${'A'.repeat(120)}`,
+    durationMs: 1400,
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.cleanMime, 'audio/webm');
+
+  const tooLong = validateVoiceClipInput({
+    targetId: 'w-mmini',
+    targetType: 'word',
+    mimeType: 'audio/webm',
+    audioDataUrl: `data:audio/webm;base64,${'A'.repeat(120)}`,
+    durationMs: 25000,
+  });
+  assert.equal(tooLong.ok, false);
+
+  const badMime = validateVoiceClipInput({
+    targetId: 'w-mmini',
+    targetType: 'word',
+    mimeType: 'video/mp4',
+    audioDataUrl: `data:audio/webm;base64,${'A'.repeat(120)}`,
+    durationMs: 1200,
+  });
+  assert.equal(badMime.ok, false);
 });
 
 test('validateHistoryForm enforces title, era, category, and minimum summary length', () => {

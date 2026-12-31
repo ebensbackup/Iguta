@@ -29,6 +29,15 @@
     font-family: var(--font-display);
   }
 
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    scroll-margin-top: 96px;
+    scroll-margin-bottom: 80px;
+  }
+
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
@@ -36,6 +45,7 @@
   textarea:focus-visible {
     outline: 3px solid #15803D;
     outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgba(21, 128, 61, 0.16);
   }
 }
 
